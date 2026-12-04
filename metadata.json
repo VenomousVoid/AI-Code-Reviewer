@@ -1,0 +1,6 @@
+{
+  "name": "AI Code Reviewer",
+  "description": "GitHub-integrated automated code reviewer for TypeScript and JavaScript pull requests powered by Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

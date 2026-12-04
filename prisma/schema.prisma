@@ -1,0 +1,208 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../server/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ReviewJobStatus {
+  QUEUED
+  FETCHING
+  ANALYZING
+  VALIDATING
+  PUBLISHING
+  COMPLETED
+  PARTIALLY_COMPLETED
+  FAILED
+  SUPERSEDED
+}
+
+enum PublishStatus {
+  PENDING
+  PUBLISHED
+  DISABLED
+  NOTHING_TO_PUBLISH
+  FAILED
+}
+
+model User {
+  id        String   @id @default(cuid())
+  githubId  BigInt   @unique @map("github_id")
+  login     String
+  avatarUrl String?  @map("avatar_url")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  sessions          Session[]
+  providerKey       ProviderKey?
+  userInstallations UserInstallation[]
+  userRepositories  UserRepository[]
+  ownedRepositories Repository[]       @relation("ReviewOwner")
+
+  @@map("users")
+}
+
+model Session {
+  id              String   @id @default(cuid())
+  tokenHash       String   @unique @map("token_hash")
+  userId          String   @map("user_id")
+  tokenCiphertext String   @map("token_ciphertext")
+  tokenIv         String   @map("token_iv")
+  tokenAuthTag    String   @map("token_auth_tag")
+  keyVersion      Int      @default(1) @map("key_version")
+  expiresAt       DateTime @map("expires_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model ProviderKey {
+  id         String   @id @default(cuid())
+  userId     String   @unique @map("user_id")
+  ciphertext String
+  iv         String
+  authTag    String   @map("auth_tag")
+  keyVersion Int      @default(1) @map("key_version")
+  last4      String
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("provider_keys")
+}
+
+model Installation {
+  id                   String    @id @default(cuid())
+  githubInstallationId BigInt    @unique @map("github_installation_id")
+  accountLogin         String    @map("account_login")
+  accountType          String    @map("account_type")
+  suspendedAt          DateTime? @map("suspended_at")
+  deletedAt            DateTime? @map("deleted_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  userInstallations UserInstallation[]
+  repositories      Repository[]
+
+  @@map("installations")
+}
+
+model UserInstallation {
+  userId         String   @map("user_id")
+  installationId String   @map("installation_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  installation Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, installationId])
+  @@map("user_installations")
+}
+
+model Repository {
+  id             String    @id @default(cuid())
+  githubRepoId   BigInt    @unique @map("github_repo_id")
+  installationId String    @map("installation_id")
+  fullName       String    @map("full_name")
+  isPrivate      Boolean   @map("is_private")
+  enabled        Boolean   @default(false)
+  autoPublish    Boolean   @default(true) @map("auto_publish")
+  reviewOwnerId  String?   @map("review_owner_id")
+  consentAt      DateTime? @map("consent_at")
+  removedAt      DateTime? @map("removed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  installation     Installation     @relation(fields: [installationId], references: [id], onDelete: Cascade)
+  reviewOwner      User?            @relation("ReviewOwner", fields: [reviewOwnerId], references: [id], onDelete: SetNull)
+  userRepositories UserRepository[]
+  reviewJobs       ReviewJob[]
+
+  @@index([installationId])
+  @@map("repositories")
+}
+
+model UserRepository {
+  userId       String   @map("user_id")
+  repositoryId String   @map("repository_id")
+  isAdmin      Boolean  @default(false) @map("is_admin")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@id([userId, repositoryId])
+  @@map("user_repositories")
+}
+
+model WebhookDelivery {
+  id         String   @id @default(cuid())
+  deliveryId String   @unique @map("delivery_id")
+  event      String
+  action     String?
+  receivedAt DateTime @default(now()) @map("received_at")
+
+  @@map("webhook_deliveries")
+}
+
+model ReviewJob {
+  id             String          @id @default(cuid())
+  repositoryId   String          @map("repository_id")
+  prNumber       Int             @map("pr_number")
+  prTitle        String          @map("pr_title")
+  prUrl          String          @map("pr_url")
+  headSha        String          @map("head_sha")
+  baseSha        String          @map("base_sha")
+  status         ReviewJobStatus @default(QUEUED)
+  publishStatus  PublishStatus   @default(PENDING) @map("publish_status")
+  attempts       Int             @default(0)
+  maxAttempts    Int             @default(3) @map("max_attempts")
+  nextRunAt      DateTime        @default(now()) @map("next_run_at")
+  lockedAt       DateTime?       @map("locked_at")
+  errorCode      String?         @map("error_code")
+  errorMessage   String?         @map("error_message")
+  githubReviewId String?         @map("github_review_id")
+  metrics        Json            @default("{}")
+  coverage       Json            @default("{}")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  findings   Finding[]
+
+  @@unique([repositoryId, prNumber, headSha])
+  @@index([status, nextRunAt])
+  @@map("review_jobs")
+}
+
+model Finding {
+  id          String    @id @default(cuid())
+  jobId       String    @map("job_id")
+  fingerprint String
+  category    String
+  severity    String
+  confidence  String
+  title       String
+  explanation String
+  impact      String
+  suggestion  String
+  path        String
+  startLine   Int       @map("start_line")
+  endLine     Int       @map("end_line")
+  evidence    Json      @default("[]")
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  job ReviewJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, fingerprint])
+  @@index([jobId])
+  @@map("findings")
+}
