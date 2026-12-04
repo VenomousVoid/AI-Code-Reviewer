@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://REPLACE_ME.onrender.com/api/:path*"
+      "destination": "https://ai-code-reviewer-nfws.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",
