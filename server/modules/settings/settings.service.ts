@@ -1,18 +1,24 @@
-import { GoogleGenAI } from '@google/genai';
-import type { SettingsKeyStatus } from '@shared/schemas.ts';
-import { getConfig } from '../../config.ts';
-import { encryptSecret } from '../../infra/crypto.ts';
-import { AppError } from '../../infra/errors.ts';
-import { settingsRepository } from './settings.repository.ts';
+import { GoogleGenAI } from "@google/genai";
+import type { SettingsKeyStatus } from "@shared/schemas.ts";
+import { getConfig } from "../../config.ts";
+import { encryptSecret } from "../../infra/crypto.ts";
+import { AppError } from "../../infra/errors.ts";
+import { settingsRepository } from "./settings.repository.ts";
 
-export type GeminiKeyValidator = (apiKey: string, model: string) => Promise<void>;
+export type GeminiKeyValidator = (
+  apiKey: string,
+  model: string,
+) => Promise<void>;
 
-export const defaultGeminiKeyValidator: GeminiKeyValidator = async (apiKey, model) => {
+export const defaultGeminiKeyValidator: GeminiKeyValidator = async (
+  apiKey,
+  model,
+) => {
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        "User-Agent": "aistudio-build",
       },
     },
   });
@@ -21,8 +27,17 @@ export const defaultGeminiKeyValidator: GeminiKeyValidator = async (apiKey, mode
     await ai.models.get({ model });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
+    console.error("[Gemini validation diagnostic]", {
+      name: err instanceof Error ? err.name : "UnknownError",
+      message,
+      status:
+        typeof err === "object" && err !== null && "status" in err
+          ? (err as { status?: unknown }).status
+          : undefined,
+      cause: err instanceof Error ? String(err.cause ?? "") : "",
+    });
     const status =
-      typeof err === 'object' && err !== null && 'status' in err
+      typeof err === "object" && err !== null && "status" in err
         ? Number((err as { status?: unknown }).status)
         : undefined;
 
@@ -30,19 +45,27 @@ export const defaultGeminiKeyValidator: GeminiKeyValidator = async (apiKey, mode
       status === 400 ||
       status === 401 ||
       status === 403 ||
-      /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|unauthenticated/i.test(message)
+      /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|unauthenticated/i.test(
+        message,
+      )
     ) {
-      throw new AppError(400, 'INVALID_GEMINI_KEY', 'The provided Gemini API key was rejected by Google.');
+      throw new AppError(
+        400,
+        "INVALID_GEMINI_KEY",
+        "The provided Gemini API key was rejected by Google.",
+      );
     }
     throw new AppError(
       502,
-      'GEMINI_VALIDATION_UNAVAILABLE',
-      'Unable to verify the Gemini API key right now. Please try again.',
+      "GEMINI_VALIDATION_UNAVAILABLE",
+      "Unable to verify the Gemini API key right now. Please try again.",
     );
   }
 };
 
-export function createSettingsService(validator: GeminiKeyValidator = defaultGeminiKeyValidator) {
+export function createSettingsService(
+  validator: GeminiKeyValidator = defaultGeminiKeyValidator,
+) {
   return {
     async getKeyStatus(userId: string): Promise<SettingsKeyStatus> {
       const existing = await settingsRepository.findByUserId(userId);
@@ -56,10 +79,17 @@ export function createSettingsService(validator: GeminiKeyValidator = defaultGem
       };
     },
 
-    async saveGeminiKey(userId: string, apiKey: string): Promise<SettingsKeyStatus> {
+    async saveGeminiKey(
+      userId: string,
+      apiKey: string,
+    ): Promise<SettingsKeyStatus> {
       const config = getConfig();
       if (!config.encryptionKey) {
-        throw new AppError(503, 'SERVER_NOT_CONFIGURED', 'Server is not configured.');
+        throw new AppError(
+          503,
+          "SERVER_NOT_CONFIGURED",
+          "Server is not configured.",
+        );
       }
 
       const trimmed = apiKey.trim();
@@ -68,7 +98,7 @@ export function createSettingsService(validator: GeminiKeyValidator = defaultGem
       const keyVersion = 1;
       const encrypted = encryptSecret(
         trimmed,
-        { userId, keyVersion, purpose: 'gemini_key' },
+        { userId, keyVersion, purpose: "gemini_key" },
         config.encryptionKey,
       );
       const last4 = trimmed.slice(-4);
