@@ -3,12 +3,77 @@ import type { SettingsKeyStatus } from "@shared/schemas.ts";
 import { getConfig } from "../../config.ts";
 import { encryptSecret } from "../../infra/crypto.ts";
 import { AppError } from "../../infra/errors.ts";
+import { logger } from "../../infra/logger.ts";
 import { settingsRepository } from "./settings.repository.ts";
 
 export type GeminiKeyValidator = (
   apiKey: string,
   model: string,
 ) => Promise<void>;
+
+export interface GeminiErrorDescription {
+  errName: string | undefined;
+  errStatus: number | undefined;
+  errCode: string | number | undefined;
+  errMessage: string | undefined;
+  causeName: string | undefined;
+  causeCode: string | number | undefined;
+  causeMessage: string | undefined;
+}
+
+function readErrorProperty(value: unknown, property: string): unknown {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  return (value as Record<string, unknown>)[property];
+}
+
+function redactApiKey(value: string, apiKey: string): string {
+  return apiKey.length > 0 ? value.split(apiKey).join("[REDACTED]") : value;
+}
+
+function readSafeString(value: unknown, apiKey: string): string | undefined {
+  return typeof value === "string" ? redactApiKey(value, apiKey) : undefined;
+}
+
+function readSafeCode(
+  value: unknown,
+  apiKey: string,
+): string | number | undefined {
+  if (typeof value === "number") {
+    return value;
+  }
+  return readSafeString(value, apiKey);
+}
+
+function truncateMessage(value: string | undefined): string | undefined {
+  return value?.slice(0, 500);
+}
+
+export function describeGeminiError(
+  err: unknown,
+  apiKey: string,
+): GeminiErrorDescription {
+  const cause = readErrorProperty(err, "cause");
+  return {
+    errName: readSafeString(readErrorProperty(err, "name"), apiKey),
+    errStatus:
+      typeof readErrorProperty(err, "status") === "number"
+        ? (readErrorProperty(err, "status") as number)
+        : undefined,
+    errCode: readSafeCode(readErrorProperty(err, "code"), apiKey),
+    errMessage: truncateMessage(
+      readSafeString(readErrorProperty(err, "message"), apiKey),
+    ),
+    causeName: readSafeString(readErrorProperty(cause, "name"), apiKey),
+    causeCode: readSafeCode(readErrorProperty(cause, "code"), apiKey),
+    causeMessage: truncateMessage(
+      typeof cause === "string"
+        ? redactApiKey(cause, apiKey)
+        : readSafeString(readErrorProperty(cause, "message"), apiKey),
+    ),
+  };
+}
 
 export const defaultGeminiKeyValidator: GeminiKeyValidator = async (
   apiKey,
@@ -26,16 +91,11 @@ export const defaultGeminiKeyValidator: GeminiKeyValidator = async (
   try {
     await ai.models.get({ model });
   } catch (err: unknown) {
+    logger.warn(
+      { ...describeGeminiError(err, apiKey), model },
+      "Gemini key validation failed",
+    );
     const message = err instanceof Error ? err.message : String(err);
-    console.error("[Gemini validation diagnostic]", {
-      name: err instanceof Error ? err.name : "UnknownError",
-      message,
-      status:
-        typeof err === "object" && err !== null && "status" in err
-          ? (err as { status?: unknown }).status
-          : undefined,
-      cause: err instanceof Error ? String(err.cause ?? "") : "",
-    });
     const status =
       typeof err === "object" && err !== null && "status" in err
         ? Number((err as { status?: unknown }).status)
