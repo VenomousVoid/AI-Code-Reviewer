@@ -69,6 +69,13 @@ export function ReviewStatusLabel({ status }: { status: ReviewStatus }) {
           <span>Failed</span>
         </span>
       );
+    case 'CANCELLED':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-text-muted">
+          <Ban className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+          <span>Cancelled</span>
+        </span>
+      );
     case 'SUPERSEDED':
       return (
         <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-text-muted">

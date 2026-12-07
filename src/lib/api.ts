@@ -87,12 +87,20 @@ export const api = {
     return requestJson<ReviewsListResponse>(`/api/reviews${qs ? `?${qs}` : ''}`);
   },
 
-  getReviewDetail(id: string): Promise<ReviewDetailDto> {
-    return requestJson<ReviewDetailDto>(`/api/reviews/${encodeURIComponent(id)}`);
+  getReviewDetail(id: string, signal?: AbortSignal): Promise<ReviewDetailDto> {
+    return requestJson<ReviewDetailDto>(`/api/reviews/${encodeURIComponent(id)}`, {
+      signal,
+    });
   },
 
   retryReview(id: string): Promise<ReviewDetailDto> {
     return requestJson<ReviewDetailDto>(`/api/reviews/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    });
+  },
+
+  cancelReview(id: string): Promise<ReviewDetailDto> {
+    return requestJson<ReviewDetailDto>(`/api/reviews/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
     });
   },

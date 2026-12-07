@@ -90,7 +90,7 @@ function SidebarBody({
         </nav>
       </div>
 
-      <div className="border-t border-border p-3">
+      <div className="space-y-2 border-t border-border p-3">
         {installHref ? (
           <a
             href={installHref}
@@ -100,7 +100,7 @@ function SidebarBody({
               buttonVariants({
                 variant: 'ghost',
                 size: 'sm',
-                className: 'w-full justify-start border border-border',
+                className: 'w-full justify-start',
               }),
             )}
           >

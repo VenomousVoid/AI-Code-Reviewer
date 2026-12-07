@@ -32,6 +32,13 @@ export class JobExecutionError extends Error {
   }
 }
 
+class JobCancelledError extends Error {
+  constructor() {
+    super('Review job was cancelled.');
+    this.name = 'JobCancelledError';
+  }
+}
+
 export interface ClassifiedJobError {
   code: string;
   message: string;
@@ -198,6 +205,17 @@ export function createWorker(deps: WorkerDependencies = {}) {
   let pendingWake = false;
   let delayedTimer: ReturnType<typeof setTimeout> | null = null;
   let pollInterval: ReturnType<typeof setInterval> | null = null;
+  const activeJobs = new Map<
+    string,
+    {
+      controller: AbortController;
+      failedStage: ReviewStage;
+      stageStarted: boolean;
+      timeout: ReturnType<typeof setTimeout> | null;
+      rejectTimeout: (reason?: unknown) => void;
+      timedOut: boolean;
+    }
+  >();
 
   function clearDelayedTimer(): void {
     if (delayedTimer) {
@@ -249,6 +267,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
       headSha: params.job.headSha,
       findings: params.findings,
       githubApp: ghApp,
+      beforeCreate: () => ensureActive(params.job.id),
     });
 
     if (result.outcome === 'SUPERSEDED') {
@@ -265,15 +284,128 @@ export function createWorker(deps: WorkerDependencies = {}) {
     });
   }
 
+  async function setStage(
+    job: ClaimedJobRow,
+    stage: ReviewStage,
+  ): Promise<void> {
+    const active = activeJobs.get(job.id);
+    if (!active || !(await repo.touchStageLock(job.id, stage))) {
+      throw new JobCancelledError();
+    }
+    if (active.stageStarted) {
+      logger.info({ jobId: job.id, stage: active.failedStage }, 'Review processing stage completed');
+    }
+    active.failedStage = stage;
+    active.stageStarted = true;
+    armStageTimeout(job, active);
+    logger.info({ jobId: job.id, stage }, 'Review processing stage started');
+  }
+
+  async function ensureActive(jobId: string): Promise<void> {
+    if (!(await repo.isJobActive(jobId))) {
+      throw new JobCancelledError();
+    }
+  }
+
+  function armStageTimeout(
+    job: ClaimedJobRow,
+    active: {
+      controller: AbortController;
+      failedStage: ReviewStage;
+      timeout: ReturnType<typeof setTimeout> | null;
+      rejectTimeout: (reason?: unknown) => void;
+      timedOut: boolean;
+    },
+  ): void {
+    if (active.timeout) clearTimeout(active.timeout);
+    active.timeout = setTimeout(() => {
+      const error = new JobExecutionError(
+        'WORKER_TIMEOUT',
+        `Review processing exceeded the ${active.failedStage} stage timeout.`,
+        false,
+      );
+      active.timedOut = true;
+      active.controller.abort(error);
+      active.rejectTimeout(error);
+    }, STALE_LOCK_MS);
+    active.timeout.unref?.();
+  }
+
   async function processClaimedJob(job: ClaimedJobRow): Promise<void> {
-    let inPublishingStage = false;
-    let failedStage: ReviewStage = 'FETCHING';
+    const active = {
+      controller: new AbortController(),
+      failedStage: 'FETCHING' as ReviewStage,
+      stageStarted: false,
+      timeout: null as ReturnType<typeof setTimeout> | null,
+      timedOut: false,
+      rejectTimeout: (_reason?: unknown) => {},
+    };
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      active.rejectTimeout = reject;
+    });
+    activeJobs.set(job.id, active);
+    armStageTimeout(job, active);
 
     try {
+      await Promise.race([processClaimedJobSteps(job, active), timeoutPromise]);
+    } catch (err) {
+      if (await repo.isCancelled(job.id)) {
+        return;
+      }
+      const timedOut = active.timedOut;
+      const classified = timedOut
+        ? {
+            code: 'WORKER_TIMEOUT',
+            message: `Review processing exceeded the ${active.failedStage} stage timeout.`,
+            retryable: false,
+          }
+        : classifyJobError(err, { publishing: active.failedStage === 'PUBLISHING' });
+      const failed = await repo.markFailed(job.id, {
+        attempts: Math.min(job.attempts + 1, job.maxAttempts),
+        errorCode: classified.code,
+        errorMessage: classified.message,
+        failedStage: active.failedStage,
+        ...(active.failedStage === 'PUBLISHING' ? { publishStatus: 'FAILED' as const } : {}),
+      });
+      if (failed) {
+        logger.error(
+          {
+            jobId: job.id,
+            stage: active.failedStage,
+            errorCode: classified.code,
+            ...(timedOut ? { timeoutMs: STALE_LOCK_MS } : {}),
+          },
+          timedOut ? 'Review job timed out' : 'Review worker failed unexpectedly',
+        );
+      }
+    } finally {
+      if (active.timeout) clearTimeout(active.timeout);
+      activeJobs.delete(job.id);
+    }
+  }
+
+  async function processClaimedJobSteps(
+    job: ClaimedJobRow,
+    active: {
+      controller: AbortController;
+      failedStage: ReviewStage;
+      stageStarted: boolean;
+      timeout: ReturnType<typeof setTimeout> | null;
+      rejectTimeout: (reason?: unknown) => void;
+      timedOut: boolean;
+    },
+  ): Promise<void> {
+    let inPublishingStage = false;
+    try {
+      logger.info({ jobId: job.id, attempt: job.attempts + 1 }, 'Review job started');
+      if (job.attempts > 0) {
+        logger.info({ jobId: job.id, attempt: job.attempts + 1 }, 'Review retry execution started');
+      }
       const ctx = await repo.loadJobContext(job.id);
       if (!ctx) {
         return;
       }
+      await ensureActive(job.id);
 
       if (
         !ctx.enabled ||
@@ -301,6 +433,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
         ctx.fullName,
         ctx.reviewOwnerLogin,
       );
+      await ensureActive(job.id);
       if (!ownerHasAccess) {
         throw new JobExecutionError(
           'REVIEW_OWNER_ACCESS_REVOKED',
@@ -312,10 +445,10 @@ export function createWorker(deps: WorkerDependencies = {}) {
       // Publish-only retry: analysis/validation already produced stored findings
       if (job.publishStatus === 'FAILED') {
         const storedFindings = await repo.listFindingsForJob(job.id);
+        await ensureActive(job.id);
         if (storedFindings.length > 0) {
           inPublishingStage = true;
-          await repo.touchStageLock(job.id, 'PUBLISHING');
-          failedStage = 'PUBLISHING';
+          await setStage(job, 'PUBLISHING');
 
           if (!ctx.autoPublish) {
             const latestPr = await ghApp.getPullRequest(
@@ -323,6 +456,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
               ctx.fullName,
               job.prNumber,
             );
+            await ensureActive(job.id);
             if (latestPr.headSha !== job.headSha) {
               await repo.markSuperseded(job.id);
               return;
@@ -337,6 +471,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
             truncated: isCoverageTruncated(job.coverage),
             findings: storedFindings,
           });
+          logger.info({ jobId: job.id }, 'Review job completed');
           return;
         }
       }
@@ -382,14 +517,14 @@ export function createWorker(deps: WorkerDependencies = {}) {
         );
       }
 
-      await repo.touchStageLock(job.id, 'FETCHING');
-      failedStage = 'FETCHING';
+      await setStage(job, 'FETCHING');
 
       const pr = await ghApp.getPullRequest(
         ctx.githubInstallationId,
         ctx.fullName,
         job.prNumber,
       );
+      await ensureActive(job.id);
 
       if (pr.headSha !== job.headSha) {
         await repo.markSuperseded(job.id);
@@ -401,9 +536,9 @@ export function createWorker(deps: WorkerDependencies = {}) {
         ctx.fullName,
         job.prNumber,
       );
+      await ensureActive(job.id);
 
-      await repo.touchStageLock(job.id, 'ANALYZING');
-      failedStage = 'ANALYZING';
+      await setStage(job, 'ANALYZING');
 
       const hasTsJsChanges = files.some((file) => isTsJsFile(file.filename));
       let archiveResult:
@@ -417,6 +552,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
           job.headSha,
           CONTEXT_LIMITS.MAX_ARCHIVE_BYTES,
         );
+        await ensureActive(job.id);
 
         if (tarball.exceededLimit) {
           const limitMb = Math.round(
@@ -473,6 +609,11 @@ export function createWorker(deps: WorkerDependencies = {}) {
             retryCount: job.attempts,
           },
         });
+        logger.info(
+          { jobId: job.id, stage: active.failedStage },
+          'Review processing stage completed',
+        );
+        logger.info({ jobId: job.id }, 'Review job completed');
         return;
       }
 
@@ -483,10 +624,11 @@ export function createWorker(deps: WorkerDependencies = {}) {
         pr,
         contextPackage: contextPkg,
         now,
+        signal: active.controller.signal,
       });
 
-      await repo.touchStageLock(job.id, 'VALIDATING');
-      failedStage = 'VALIDATING';
+      await ensureActive(job.id);
+      await setStage(job, 'VALIDATING');
 
       const parsedDiff = parsePullRequestDiff(files);
       const validation = validateFindings({
@@ -521,6 +663,11 @@ export function createWorker(deps: WorkerDependencies = {}) {
           findings: validation.accepted,
           metrics,
         });
+        logger.info(
+          { jobId: job.id, stage: active.failedStage },
+          'Review processing stage completed',
+        );
+        logger.info({ jobId: job.id }, 'Review job completed');
         return;
       }
 
@@ -533,8 +680,8 @@ export function createWorker(deps: WorkerDependencies = {}) {
         findings: validation.accepted,
       });
 
-      failedStage = 'PUBLISHING';
       inPublishingStage = true;
+      await setStage(job, 'PUBLISHING');
       await runPublishStep({
         job,
         installationId: ctx.githubInstallationId,
@@ -543,7 +690,16 @@ export function createWorker(deps: WorkerDependencies = {}) {
         truncated: contextPkg.truncated,
         findings: validation.accepted.map((f) => ({ ...f, publishedAt: null })),
       });
+      logger.info({ jobId: job.id }, 'Review job completed');
     } catch (err) {
+      if (active.timedOut) return;
+      if (!(await repo.isJobActive(job.id))) {
+        if (await repo.isCancelled(job.id)) {
+          logger.info({ jobId: job.id }, 'Cancelled review processing stopped');
+        }
+        return;
+      }
+
       const classified = classifyJobError(err, { publishing: inPublishingStage });
       const nextAttempts = job.attempts + 1;
       const publishStatus = inPublishingStage ? 'FAILED' : undefined;
@@ -553,40 +709,45 @@ export function createWorker(deps: WorkerDependencies = {}) {
         const backoffMs = backoffs[backoffIndex] ?? 30_000;
         const nextRunAt = new Date(now() + backoffMs);
 
-        await repo.scheduleRetry(job.id, {
+        const scheduled = await repo.scheduleRetry(job.id, {
           attempts: nextAttempts,
           nextRunAt,
           errorCode: classified.code,
           errorMessage: classified.message,
-          failedStage,
+          failedStage: active.failedStage,
           publishStatus,
         });
-        logger.warn(
-          {
-            jobId: job.id,
-            attempts: nextAttempts,
-            errorCode: classified.code,
-            inPublishingStage,
-          },
-          'Scheduled review job retry',
-        );
+        if (scheduled) {
+          logger.warn(
+            {
+              jobId: job.id,
+              attempts: nextAttempts,
+              nextRunAt,
+              errorCode: classified.code,
+              inPublishingStage,
+            },
+            'Scheduled review job retry',
+          );
+        }
       } else {
-        await repo.markFailed(job.id, {
+        const failed = await repo.markFailed(job.id, {
           attempts: nextAttempts,
           errorCode: classified.code,
           errorMessage: classified.message,
-          failedStage,
+          failedStage: active.failedStage,
           publishStatus,
         });
-        logger.error(
-          {
-            jobId: job.id,
-            attempts: nextAttempts,
-            errorCode: classified.code,
-            inPublishingStage,
-          },
-          'Review job failed',
-        );
+        if (failed) {
+          logger.error(
+            {
+              jobId: job.id,
+              attempts: nextAttempts,
+              errorCode: classified.code,
+              inPublishingStage,
+            },
+            'Review job failed',
+          );
+        }
       }
     }
   }
@@ -606,7 +767,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
         const staleBefore = new Date(now() - STALE_LOCK_MS);
         const recovered = await repo.recoverStaleJobs(staleBefore);
         if (recovered > 0) {
-          logger.warn({ count: recovered }, 'Recovered stale locked review jobs');
+          logger.error({ count: recovered }, 'Failed stale locked review jobs');
         }
 
         while (true) {
@@ -645,10 +806,19 @@ export function createWorker(deps: WorkerDependencies = {}) {
     }
   }
 
+  function cancel(jobId: string): void {
+    const active = activeJobs.get(jobId);
+    active?.controller.abort(new JobCancelledError());
+    active?.rejectTimeout(new JobCancelledError());
+    clearDelayedTimer();
+    wake();
+  }
+
   return {
     drainQueue,
     wake,
     startPolling,
+    cancel,
     stop,
   };
 }

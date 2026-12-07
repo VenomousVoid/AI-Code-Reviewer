@@ -445,9 +445,10 @@ export const reviewsRepository = {
   async markSuperseded(userId: string, jobId: string): Promise<ReviewDetailDto> {
     const prisma = getPrisma();
     return prisma.$transaction(async (tx) => {
-      const res = await tx.reviewJob.updateMany({
+      await tx.reviewJob.updateMany({
         where: {
           id: jobId,
+          status: { in: ['FAILED', 'PARTIALLY_COMPLETED'] },
           repository: {
             removedAt: null,
             userRepositories: { some: { userId } },
@@ -458,10 +459,6 @@ export const reviewsRepository = {
           lockedAt: null,
         },
       });
-      if (res.count === 0) {
-        throw new Error(`Review job ${jobId} not found for user.`);
-      }
-
       const row = await tx.reviewJob.findFirstOrThrow({
         where: {
           id: jobId,
@@ -479,6 +476,46 @@ export const reviewsRepository = {
     });
   },
 
+  async cancelScopedReview(
+    userId: string,
+    jobId: string,
+  ): Promise<ReviewDetailDto | null> {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      await tx.reviewJob.updateMany({
+        where: {
+          id: jobId,
+          status: { in: ['QUEUED', 'FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'] },
+          repository: {
+            removedAt: null,
+            userRepositories: { some: { userId } },
+          },
+        },
+        data: {
+          status: 'CANCELLED',
+          lockedAt: null,
+          errorCode: null,
+          errorMessage: null,
+        },
+      });
+
+      const row = await tx.reviewJob.findFirst({
+        where: {
+          id: jobId,
+          repository: {
+            removedAt: null,
+            userRepositories: { some: { userId } },
+          },
+        },
+        include: {
+          repository: { select: { fullName: true } },
+          findings: true,
+        },
+      });
+      return row ? mapDetail(row) : null;
+    });
+  },
+
   async resetForRetry(
     userId: string,
     jobId: string,
@@ -492,9 +529,10 @@ export const reviewsRepository = {
           ? 'FAILED'
           : 'PENDING';
 
-      const res = await tx.reviewJob.updateMany({
+      await tx.reviewJob.updateMany({
         where: {
           id: jobId,
+          status: { in: ['FAILED', 'PARTIALLY_COMPLETED'] },
           repository: {
             removedAt: null,
             userRepositories: { some: { userId } },
@@ -510,10 +548,6 @@ export const reviewsRepository = {
           errorMessage: null,
         },
       });
-      if (res.count === 0) {
-        throw new Error(`Review job ${jobId} not found for user.`);
-      }
-
       const row = await tx.reviewJob.findFirstOrThrow({
         where: {
           id: jobId,

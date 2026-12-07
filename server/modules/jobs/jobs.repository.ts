@@ -82,23 +82,34 @@ export interface JobContextRecord {
   reviewOwnerKey: ReviewOwnerEncryptedKey | null;
 }
 
+const ACTIVE_JOB_STATUSES: ReviewJobStatus[] = [
+  'QUEUED',
+  'FETCHING',
+  'ANALYZING',
+  'VALIDATING',
+  'PUBLISHING',
+];
+
 export const jobsRepository = {
   async recoverStaleJobs(staleBefore: Date): Promise<number> {
     const prisma = getPrisma();
-    const result = await prisma.reviewJob.updateMany({
-      where: {
-        status: {
-          in: ['FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'],
-        },
-        lockedAt: { lt: staleBefore },
-      },
-      data: {
-        status: 'QUEUED',
-        lockedAt: null,
-        nextRunAt: new Date(),
-      },
-    });
-    return result.count;
+    return prisma.$executeRaw`
+      UPDATE review_jobs
+      SET
+        status = 'FAILED'::"ReviewJobStatus",
+        error_code = 'WORKER_TIMEOUT',
+        error_message = 'Review processing stopped responding and exceeded the worker lock timeout.',
+        metrics = COALESCE(metrics, '{}'::jsonb) || jsonb_build_object('failedStage', status::text),
+        locked_at = NULL,
+        updated_at = now()
+      WHERE status IN (
+        'FETCHING'::"ReviewJobStatus",
+        'ANALYZING'::"ReviewJobStatus",
+        'VALIDATING'::"ReviewJobStatus",
+        'PUBLISHING'::"ReviewJobStatus"
+      )
+        AND locked_at < ${staleBefore}
+    `;
   },
 
   async claimNextJob(): Promise<ClaimedJobRow | null> {
@@ -202,6 +213,24 @@ export const jobsRepository = {
     };
   },
 
+  async isCancelled(jobId: string): Promise<boolean> {
+    const prisma = getPrisma();
+    const job = await prisma.reviewJob.findUnique({
+      where: { id: jobId },
+      select: { status: true },
+    });
+    return job?.status === 'CANCELLED';
+  },
+
+  async isJobActive(jobId: string): Promise<boolean> {
+    const prisma = getPrisma();
+    const job = await prisma.reviewJob.findUnique({
+      where: { id: jobId },
+      select: { status: true },
+    });
+    return job !== null && ACTIVE_JOB_STATUSES.includes(job.status);
+  },
+
   async listFindingsForJob(jobId: string): Promise<PublishableFinding[]> {
     const prisma = getPrisma();
     const rows = await prisma.finding.findMany({
@@ -229,21 +258,22 @@ export const jobsRepository = {
     });
   },
 
-  async touchStageLock(jobId: string, status: ReviewJobStatus): Promise<void> {
+  async touchStageLock(jobId: string, status: ReviewJobStatus): Promise<boolean> {
     const prisma = getPrisma();
-    await prisma.reviewJob.update({
-      where: { id: jobId },
+    const result = await prisma.reviewJob.updateMany({
+      where: { id: jobId, status: { in: ACTIVE_JOB_STATUSES } },
       data: {
         status,
         lockedAt: new Date(),
       },
     });
+    return result.count === 1;
   },
 
   async markSuperseded(jobId: string): Promise<void> {
     const prisma = getPrisma();
-    await prisma.reviewJob.update({
-      where: { id: jobId },
+    await prisma.reviewJob.updateMany({
+      where: { id: jobId, status: { in: ACTIVE_JOB_STATUSES } },
       data: {
         status: 'SUPERSEDED',
         lockedAt: null,
@@ -285,8 +315,8 @@ export const jobsRepository = {
         });
       }
 
-      await tx.reviewJob.update({
-        where: { id: jobId },
+      const updated = await tx.reviewJob.updateMany({
+        where: { id: jobId, status: 'VALIDATING' },
         data: {
           prTitle: input.prTitle,
           prUrl: input.prUrl,
@@ -298,6 +328,9 @@ export const jobsRepository = {
           metrics: input.metrics,
         },
       });
+      if (updated.count !== 1) {
+        throw new Error(`Review job ${jobId} is no longer validating.`);
+      }
     });
   },
 
@@ -326,8 +359,8 @@ export const jobsRepository = {
         });
       }
 
-      await tx.reviewJob.update({
-        where: { id: jobId },
+      const updated = await tx.reviewJob.updateMany({
+        where: { id: jobId, status: 'PUBLISHING' },
         data: {
           status: input.status,
           publishStatus: input.publishStatus,
@@ -337,6 +370,9 @@ export const jobsRepository = {
           errorMessage: null,
         },
       });
+      if (updated.count !== 1) {
+        throw new Error(`Review job ${jobId} is no longer publishing.`);
+      }
       await tx.$executeRaw`
         UPDATE review_jobs
         SET metrics = COALESCE(metrics, '{}'::jsonb) - 'failedStage'
@@ -384,8 +420,8 @@ export const jobsRepository = {
         }
       }
 
-      await tx.reviewJob.update({
-        where: { id: jobId },
+      const updated = await tx.reviewJob.updateMany({
+        where: { id: jobId, status: { in: ACTIVE_JOB_STATUSES } },
         data: {
           prTitle: input.prTitle,
           prUrl: input.prUrl,
@@ -402,6 +438,9 @@ export const jobsRepository = {
           metrics: input.metrics,
         },
       });
+      if (updated.count !== 1) {
+        throw new Error(`Review job ${jobId} is no longer active.`);
+      }
       await tx.$executeRaw`
         UPDATE review_jobs
         SET metrics = COALESCE(metrics, '{}'::jsonb) - 'failedStage'
@@ -420,16 +459,22 @@ export const jobsRepository = {
       failedStage: ReviewStage;
       publishStatus?: PublishStatus;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const prisma = getPrisma();
-    await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
       await tx.$executeRaw`
         UPDATE review_jobs
         SET metrics = COALESCE(metrics, '{}'::jsonb) || jsonb_build_object('failedStage', ${input.failedStage})
         WHERE id = ${jobId}
+          AND status IN (
+            'FETCHING'::"ReviewJobStatus",
+            'ANALYZING'::"ReviewJobStatus",
+            'VALIDATING'::"ReviewJobStatus",
+            'PUBLISHING'::"ReviewJobStatus"
+          )
       `;
-      await tx.reviewJob.update({
-        where: { id: jobId },
+      const updated = await tx.reviewJob.updateMany({
+        where: { id: jobId, status: { in: ACTIVE_JOB_STATUSES } },
         data: {
           status: 'QUEUED',
           attempts: input.attempts,
@@ -440,6 +485,7 @@ export const jobsRepository = {
           ...(input.publishStatus !== undefined ? { publishStatus: input.publishStatus } : {}),
         },
       });
+      return updated.count === 1;
     });
   },
 
@@ -452,16 +498,22 @@ export const jobsRepository = {
       failedStage: ReviewStage;
       publishStatus?: PublishStatus;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const prisma = getPrisma();
-    await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
       await tx.$executeRaw`
         UPDATE review_jobs
         SET metrics = COALESCE(metrics, '{}'::jsonb) || jsonb_build_object('failedStage', ${input.failedStage})
         WHERE id = ${jobId}
+          AND status IN (
+            'FETCHING'::"ReviewJobStatus",
+            'ANALYZING'::"ReviewJobStatus",
+            'VALIDATING'::"ReviewJobStatus",
+            'PUBLISHING'::"ReviewJobStatus"
+          )
       `;
-      await tx.reviewJob.update({
-        where: { id: jobId },
+      const updated = await tx.reviewJob.updateMany({
+        where: { id: jobId, status: { in: ACTIVE_JOB_STATUSES } },
         data: {
           status: 'FAILED',
           attempts: input.attempts,
@@ -471,6 +523,7 @@ export const jobsRepository = {
           ...(input.publishStatus !== undefined ? { publishStatus: input.publishStatus } : {}),
         },
       });
+      return updated.count === 1;
     });
   },
 };

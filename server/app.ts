@@ -25,7 +25,7 @@ export interface CreateAppOptions {
   settingsServiceOverride?: typeof settingsService;
   reviewsServiceOverride?: ReturnType<typeof createReviewsService>;
   webhookServiceOverride?: ReturnType<typeof createWebhookService>;
-  onWakeWorker?: () => void;
+  onWakeWorker?: (jobId?: string) => void;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -61,13 +61,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
     });
   });
 
-  const wakeWorker =
-    options.onWakeWorker ??
-    (() => {
-      if (getConfig().runWorkerInProcess) {
-        worker.wake();
-      }
-    });
+  const wakeWorker = options.onWakeWorker ?? ((jobId?: string) => {
+    if (!getConfig().runWorkerInProcess) return;
+    if (jobId) {
+      worker.cancel(jobId);
+    } else {
+      worker.wake();
+    }
+  });
 
   // Webhook route must be registered before express.json() and CSRF origin checks
   const resolvedWebhookService =

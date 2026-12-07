@@ -1,4 +1,5 @@
 import type { ContextPackage } from '../context-engine/types.ts';
+import { logger } from '../../infra/logger.ts';
 import type { PullRequestMetadata } from '../github/github.app.ts';
 import {
   REVIEW_SYSTEM_INSTRUCTION,
@@ -19,6 +20,7 @@ export interface RunLlmReviewInput {
   pr: Pick<PullRequestMetadata, 'title' | 'headSha' | 'baseSha'>;
   contextPackage: ContextPackage;
   now?: () => number;
+  signal?: AbortSignal;
 }
 
 export interface RunLlmReviewResult {
@@ -74,14 +76,37 @@ export async function runLlmReview(
   let repairCount = 0;
 
   for (const batch of batches) {
+    input.signal?.throwIfAborted();
     requestCount++;
-    const initialResult = await input.provider.generateReviewJson({
-      apiKey: input.apiKey,
+    const requestContext = {
       model: input.model,
-      systemInstruction: REVIEW_SYSTEM_INSTRUCTION,
-      userPrompt: batch.userPrompt,
-      responseJsonSchema: LLM_RESPONSE_JSON_SCHEMA,
-    });
+      batch: requestCount,
+      batchCount: batches.length,
+      requestKind: 'review',
+    };
+    logger.info(requestContext, 'Gemini request started');
+    let initialResult;
+    try {
+      initialResult = await input.provider.generateReviewJson({
+        apiKey: input.apiKey,
+        model: input.model,
+        systemInstruction: REVIEW_SYSTEM_INSTRUCTION,
+        userPrompt: batch.userPrompt,
+        responseJsonSchema: LLM_RESPONSE_JSON_SCHEMA,
+        signal: input.signal,
+      });
+    } catch (err) {
+      logger.error(
+        {
+          ...requestContext,
+          errorCode: err instanceof LlmProviderError ? err.code : 'UNKNOWN',
+        },
+        'Gemini request failed',
+      );
+      throw err;
+    }
+    logger.info(requestContext, 'Gemini request completed');
+    input.signal?.throwIfAborted();
     totalTokens += initialResult.totalTokens;
 
     const firstCheck = parseAndValidateJson(initialResult.text);
@@ -93,17 +118,40 @@ export async function runLlmReview(
     // One repair attempt before failing
     repairCount++;
     requestCount++;
-    const repairResult = await input.provider.generateReviewJson({
-      apiKey: input.apiKey,
+    input.signal?.throwIfAborted();
+    const repairContext = {
       model: input.model,
-      systemInstruction: REVIEW_SYSTEM_INSTRUCTION,
-      userPrompt: buildRepairUserPrompt(
-        batch.userPrompt,
-        initialResult.text,
-        firstCheck.error,
-      ),
-      responseJsonSchema: LLM_RESPONSE_JSON_SCHEMA,
-    });
+      batch: requestCount,
+      batchCount: batches.length,
+      requestKind: 'repair',
+    };
+    logger.info(repairContext, 'Gemini request started');
+    let repairResult;
+    try {
+      repairResult = await input.provider.generateReviewJson({
+        apiKey: input.apiKey,
+        model: input.model,
+        systemInstruction: REVIEW_SYSTEM_INSTRUCTION,
+        userPrompt: buildRepairUserPrompt(
+          batch.userPrompt,
+          initialResult.text,
+          firstCheck.error,
+        ),
+        responseJsonSchema: LLM_RESPONSE_JSON_SCHEMA,
+        signal: input.signal,
+      });
+    } catch (err) {
+      logger.error(
+        {
+          ...repairContext,
+          errorCode: err instanceof LlmProviderError ? err.code : 'UNKNOWN',
+        },
+        'Gemini request failed',
+      );
+      throw err;
+    }
+    logger.info(repairContext, 'Gemini request completed');
+    input.signal?.throwIfAborted();
     totalTokens += repairResult.totalTokens;
 
     const repairCheck = parseAndValidateJson(repairResult.text);

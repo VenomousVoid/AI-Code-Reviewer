@@ -111,16 +111,6 @@ export const webhookRepository = {
               prTitle: input.prTitle,
               prUrl: input.prUrl,
               baseSha: input.baseSha,
-              ...(existing.status === 'SUPERSEDED'
-                ? {
-                    status: 'QUEUED',
-                    publishStatus: repository.autoPublish ? 'PENDING' : 'DISABLED',
-                    lockedAt: null,
-                    errorCode: null,
-                    errorMessage: null,
-                    nextRunAt: new Date(),
-                  }
-                : {}),
             },
           });
 

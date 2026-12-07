@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatRetryCountdown,
   getReviewErrorNotice,
   getStepState,
 } from '../src/pages/ReviewDetailPage.tsx';
@@ -24,5 +25,11 @@ describe('review detail retry and failure states', () => {
     expect([0, 1, 2, 3, 4, 5].map((index) =>
       getStepState(index, 'FAILED', null),
     )).toEqual(['pending', 'pending', 'pending', 'pending', 'pending', 'pending']);
+  });
+
+  it('formats the scheduled retry countdown in MM:SS', () => {
+    expect(formatRetryCountdown(24)).toBe('00:24');
+    expect(formatRetryCountdown(125)).toBe('02:05');
+    expect(formatRetryCountdown(-1)).toBe('00:00');
   });
 });

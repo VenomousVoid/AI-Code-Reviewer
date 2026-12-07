@@ -89,6 +89,7 @@ export const ReviewStatusSchema = z.enum([
   'COMPLETED',
   'PARTIALLY_COMPLETED',
   'FAILED',
+  'CANCELLED',
   'SUPERSEDED',
 ]);
 

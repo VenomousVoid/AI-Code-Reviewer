@@ -11,11 +11,13 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Ban,
   CheckCircle2,
   ExternalLink,
   RefreshCw,
   XCircle,
 } from 'lucide-react';
+import * as React from 'react';
 import { Link, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { EmptyState, ErrorState } from '@/components/StateViews';
@@ -74,6 +76,13 @@ export function getReviewErrorNotice(
   return null;
 }
 
+export function formatRetryCountdown(seconds: number): string {
+  const safeSeconds = Math.max(0, Math.floor(seconds));
+  return `${String(Math.floor(safeSeconds / 60)).padStart(2, '0')}:${String(
+    safeSeconds % 60,
+  ).padStart(2, '0')}`;
+}
+
 function groupFindings(findings: FindingDto[]) {
   const bySeverity = new Map<Severity, Map<string, FindingDto[]>>();
   for (const sev of SEVERITY_ORDER) {
@@ -98,7 +107,47 @@ interface ReviewDetailViewProps {
   onRetryFetch: () => void;
   onRetryJob: () => void;
   retryingJob?: boolean;
+  onCancelJob: () => void;
+  cancellingJob?: boolean;
   backHref?: string;
+}
+
+function RetryNotice({ review }: { review: ReviewDetailDto }) {
+  const [now, setNow] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    const update = () => setNow(Date.now());
+    const initialUpdate = setTimeout(update, 0);
+    const interval = setInterval(update, 1000);
+    return () => {
+      clearTimeout(initialUpdate);
+      clearInterval(interval);
+    };
+  }, [review.nextRunAt]);
+
+  const remainingSeconds =
+    now === null
+      ? null
+      : Math.max(0, Math.ceil((Date.parse(review.nextRunAt) - now) / 1000));
+  const countdown =
+    remainingSeconds === null
+      ? '--:--'
+      : formatRetryCountdown(remainingSeconds);
+
+  return (
+    <Card className="border-danger/40 bg-surface">
+      <CardContent className="flex items-start gap-3 pt-4 pb-4">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-text-muted" strokeWidth={1.75} />
+        <p role="status" aria-live="polite" className="text-[14px] text-text">
+          Attempt {review.attempts} of {review.maxAttempts} failed
+          {review.errorMessage ? `: ${review.errorMessage}.` : '.'}{' '}
+          {remainingSeconds === 0
+            ? 'Retrying now...'
+            : `Retrying automatically in ${countdown}.`}
+        </p>
+      </CardContent>
+    </Card>
+  );
 }
 
 export function ReviewDetailView({
@@ -108,6 +157,8 @@ export function ReviewDetailView({
   onRetryFetch,
   onRetryJob,
   retryingJob = false,
+  onCancelJob,
+  cancellingJob = false,
   backHref = '/dashboard',
 }: ReviewDetailViewProps) {
   if (errorMessage) {
@@ -168,6 +219,17 @@ export function ReviewDetailView({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {ACTIVE_REVIEW_STATUSES.has(review.status) ? (
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={onCancelJob}
+                disabled={cancellingJob}
+              >
+                <Ban className="h-4 w-4" strokeWidth={1.75} />
+                <span>{cancellingJob ? 'Cancelling...' : 'Cancel Review'}</span>
+              </Button>
+            ) : null}
             {review.canRetry ? (
               <Button
                 variant="secondary"
@@ -225,6 +287,12 @@ export function ReviewDetailView({
                 </li>
               );
             })}
+            {review.status === 'CANCELLED' ? (
+              <li className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px] text-text-muted">
+                <Ban className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                <span className="truncate font-medium">Cancelled</span>
+              </li>
+            ) : null}
           </ol>
         </CardContent>
       </Card>
@@ -244,18 +312,7 @@ export function ReviewDetailView({
         </Card>
       ) : null}
       {errorNotice === 'retrying' ? (
-        <Card className="border-amber-500/40">
-          <CardContent className="flex items-start gap-3 pt-5">
-            <AlertTriangle
-              className="mt-0.5 h-5 w-5 shrink-0 text-amber-400"
-              strokeWidth={1.75}
-            />
-            <p className="text-[14px] text-amber-300">
-              Attempt {review.attempts} of {review.maxAttempts} failed:{' '}
-              {review.errorMessage ?? 'Unknown error'}. Retrying automatically.
-            </p>
-          </CardContent>
-        </Card>
+        <RetryNotice review={review} />
       ) : null}
 
       {/* Coverage, Counts, Unresolved & Context Snippet References */}
@@ -463,6 +520,11 @@ export function ReviewDetailView({
               title="Review did not complete"
               description="Findings could not be produced because the review failed before completion."
             />
+          ) : review.status === 'CANCELLED' ? (
+            <EmptyState
+              title="Review cancelled"
+              description="This review was cancelled before it could finish."
+            />
           ) : review.status === 'SUPERSEDED' ? (
             <EmptyState
               title="Review superseded"
@@ -557,7 +619,7 @@ export function ReviewDetailPage() {
 
   const query = useQuery({
     queryKey: ['review', id],
-    queryFn: () => api.getReviewDetail(id!),
+    queryFn: ({ signal }) => api.getReviewDetail(id!, signal),
     enabled: Boolean(id),
     refetchInterval: (q) => {
       const status = q.state.data?.status;
@@ -567,12 +629,29 @@ export function ReviewDetailPage() {
 
   const retryMutation = useMutation({
     mutationFn: () => api.retryReview(id!),
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
+      await queryClient.cancelQueries({ queryKey: ['review', id] });
       queryClient.setQueryData(['review', id], updated);
       toast.success('Review queued for retry.');
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Unable to retry review.');
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () => api.cancelReview(id!),
+    onSuccess: async (updated) => {
+      await queryClient.cancelQueries({ queryKey: ['review', id] });
+      queryClient.setQueryData(['review', id], updated);
+      toast[updated.status === 'CANCELLED' ? 'success' : 'info'](
+        updated.status === 'CANCELLED'
+          ? 'Review cancelled.'
+          : `Review is already ${updated.status.toLowerCase().replaceAll('_', ' ')}.`,
+      );
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Unable to cancel review.');
     },
   });
 
@@ -584,6 +663,8 @@ export function ReviewDetailPage() {
       onRetryFetch={() => void query.refetch()}
       onRetryJob={() => retryMutation.mutate()}
       retryingJob={retryMutation.isPending}
+      onCancelJob={() => cancelMutation.mutate()}
+      cancellingJob={cancelMutation.isPending}
     />
   );
 }

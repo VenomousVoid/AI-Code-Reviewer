@@ -5,12 +5,13 @@ import type {
   ReviewsListResponse,
 } from '@shared/schemas.ts';
 import { AppError } from '../../infra/errors.ts';
+import { logger } from '../../infra/logger.ts';
 import { githubAppClient, type GitHubAppClient } from '../github/github.app.ts';
 import { reviewsRepository } from './reviews.repository.ts';
 
 export function createReviewsService(
   ghApp: GitHubAppClient = githubAppClient,
-  onWakeWorker: () => void = () => {},
+  onWakeWorker: (jobId?: string) => void = () => {},
 ) {
   return {
     async getDashboard(
@@ -79,8 +80,28 @@ export function createReviewsService(
         autoPublish: record.repositoryAutoPublish,
         publishOnly,
       });
+      if (reset.status !== 'QUEUED') {
+        throw new AppError(
+          409,
+          'INVALID_RETRY_STATE',
+          'Review state changed before it could be retried.',
+        );
+      }
       onWakeWorker();
       return reset;
+    },
+
+    async cancelReview(userId: string, jobId: string): Promise<ReviewDetailDto> {
+      logger.info({ jobId }, 'Review cancellation requested');
+      const updated = await reviewsRepository.cancelScopedReview(userId, jobId);
+      if (!updated) {
+        throw new AppError(404, 'NOT_FOUND', 'Review not found.');
+      }
+      if (updated.status === 'CANCELLED') {
+        onWakeWorker(jobId);
+        logger.info({ jobId }, 'Review cancellation completed');
+      }
+      return updated;
     },
   };
 }

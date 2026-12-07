@@ -33,6 +33,7 @@ export interface LlmCallInput {
   userPrompt: string;
   responseJsonSchema: Record<string, unknown>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface LlmCallResult {

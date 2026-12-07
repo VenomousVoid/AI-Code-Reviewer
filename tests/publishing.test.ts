@@ -151,6 +151,14 @@ function createPublishingMemoryRepo(initialJobs: MemoryJob[], clock: () => numbe
     async loadJobContext(jobId) {
       return jobs.find((j) => j.id === jobId)?.context ?? null;
     },
+    async isJobActive(jobId) {
+      return ['QUEUED', 'FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
+        jobs.find((j) => j.id === jobId)?.status ?? '',
+      );
+    },
+    async isCancelled(jobId) {
+      return jobs.find((j) => j.id === jobId)?.status === 'CANCELLED';
+    },
     async listFindingsForJob(jobId) {
       const job = jobs.find((j) => j.id === jobId);
       return (job?.findings ?? []).map((f) => ({
@@ -174,6 +182,7 @@ function createPublishingMemoryRepo(initialJobs: MemoryJob[], clock: () => numbe
         job.status = status;
         job.lockedAt = new Date(clock());
       }
+      return Boolean(job);
     },
     async markSuperseded(jobId) {
       const job = jobs.find((j) => j.id === jobId);
@@ -245,6 +254,7 @@ function createPublishingMemoryRepo(initialJobs: MemoryJob[], clock: () => numbe
           job.publishStatus = input.publishStatus;
         }
       }
+      return Boolean(job);
     },
     async markFailed(jobId, input) {
       const job = jobs.find((j) => j.id === jobId);
@@ -258,6 +268,7 @@ function createPublishingMemoryRepo(initialJobs: MemoryJob[], clock: () => numbe
           job.publishStatus = input.publishStatus;
         }
       }
+      return Boolean(job);
     },
   };
   return { jobs, repo };

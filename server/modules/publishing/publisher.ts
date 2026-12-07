@@ -28,6 +28,7 @@ export interface PublishReviewInput {
   headSha: string;
   findings: readonly PublishableFinding[];
   githubApp: GitHubAppClient;
+  beforeCreate?: () => Promise<void>;
 }
 
 export type PublishReviewResult =
@@ -195,6 +196,7 @@ export async function publishReviewJob(
   const comments = toPublish.map(buildReviewCommentDraft);
   const body = formatReviewBody(input.jobId, input.headSha, toPublish.length);
 
+  await input.beforeCreate?.();
   const created = await input.githubApp.createPullRequestReview(
     input.installationId,
     input.fullName,

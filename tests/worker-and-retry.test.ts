@@ -13,6 +13,8 @@ import type {
   jobsRepository,
 } from '../server/modules/jobs/jobs.repository.ts';
 import { STALE_LOCK_MS, createWorker } from '../server/modules/jobs/worker.service.ts';
+import type { TarballDownloadResult } from '../server/modules/github/github.app.ts';
+import type { LlmProvider } from '../server/modules/llm/types.ts';
 import { MockProvider } from '../server/modules/llm/mock.provider.ts';
 import { reviewsRepository } from '../server/modules/reviews/reviews.repository.ts';
 import { createReviewsService } from '../server/modules/reviews/reviews.service.ts';
@@ -82,9 +84,11 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
           job.lockedAt &&
           job.lockedAt.getTime() < staleBefore.getTime()
         ) {
-          job.status = 'QUEUED';
+          setFailedStage(job, job.status as ReviewStage);
+          job.status = 'FAILED';
+          job.errorCode = 'WORKER_TIMEOUT';
+          job.errorMessage = 'Review processing stopped responding and exceeded the worker lock timeout.';
           job.lockedAt = null;
-          job.nextRunAt = new Date(clock());
           recovered++;
         }
       }
@@ -114,12 +118,23 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
       return jobs.find((j) => j.id === jobId)?.context ?? null;
     },
 
+    async isJobActive(jobId: string) {
+      return ['QUEUED', 'FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
+        jobs.find((j) => j.id === jobId)?.status ?? '',
+      );
+    },
+
+    async isCancelled(jobId: string) {
+      return jobs.find((j) => j.id === jobId)?.status === 'CANCELLED';
+    },
+
     async touchStageLock(jobId, status) {
       const job = jobs.find((j) => j.id === jobId);
       if (job) {
         job.status = status;
         job.lockedAt = new Date(clock());
       }
+      return Boolean(job);
     },
 
     async markSuperseded(jobId) {
@@ -207,6 +222,7 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
         job.errorMessage = input.errorMessage;
         setFailedStage(job, input.failedStage);
       }
+      return Boolean(job);
     },
 
     async markFailed(jobId, input) {
@@ -219,6 +235,7 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
         job.errorMessage = input.errorMessage;
         setFailedStage(job, input.failedStage);
       }
+      return Boolean(job);
     },
   };
 
@@ -518,7 +535,7 @@ describe('worker job lifecycle', () => {
     worker.stop();
   });
 
-  it('recovers stale locked active jobs (>10 minutes) and runs them', async () => {
+  it('fails stale locked active jobs after the worker lock timeout', async () => {
     const nowMs = 1_700_000_000_000;
     const staleJob = makeJob({
       status: 'FETCHING',
@@ -526,6 +543,27 @@ describe('worker job lifecycle', () => {
     });
 
     const { jobs, repo } = createInMemoryJobsRepo([staleJob], () => nowMs);
+    const worker = createWorker({ jobsRepo: repo, now: () => nowMs });
+    await worker.drainQueue();
+    worker.stop();
+    expect(jobs[0].status).toBe('FAILED');
+    expect(jobs[0].errorCode).toBe('WORKER_TIMEOUT');
+    expect(jobs[0].metrics).toHaveProperty('failedStage', 'FETCHING');
+    expect(jobs[0].lockedAt).toBeNull();
+  });
+
+  it('cancels work during analysis and does not advance to validation', async () => {
+    const nowMs = 1_700_000_000_000;
+    const job = makeJob();
+    const { jobs, repo } = createInMemoryJobsRepo([job], () => nowMs);
+    let startDownload!: () => void;
+    let finishDownload!: (result: TarballDownloadResult) => void;
+    const downloadStarted = new Promise<void>((resolve) => {
+      startDownload = resolve;
+    });
+    const pendingDownload = new Promise<TarballDownloadResult>((resolve) => {
+      finishDownload = resolve;
+    });
     const ghApp: GitHubAppClient = {
       async checkUserRepositoryAccess() {
         return true;
@@ -541,10 +579,20 @@ describe('worker job lifecycle', () => {
         };
       },
       async listPullRequestFiles() {
-        return [];
+        return [
+          {
+            filename: 'src/index.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 0,
+            changes: 1,
+            patch: '@@ -1,1 +1,2 @@\n+export const x = 1;',
+          },
+        ];
       },
       async downloadTarball() {
-        return { data: new Uint8Array(0), exceededLimit: false };
+        startDownload();
+        return pendingDownload;
       },
       async listPullRequestReviews() {
         return [];
@@ -556,21 +604,31 @@ describe('worker job lifecycle', () => {
         return { id: 1 };
       },
     };
+    const llmProvider: LlmProvider = {
+      name: 'test',
+      async generateReviewJson() {
+        throw new Error('LLM must not run after cancellation.');
+      },
+    };
 
     const worker = createWorker({
       jobsRepo: repo,
       githubApp: ghApp,
-      llmProvider: MockProvider.fromSequence([]),
+      llmProvider,
       encryptionKey: TEST_ENCRYPTION_KEY,
       geminiModel: 'gemini-3.8-flash',
       now: () => nowMs,
     });
-
-    await worker.drainQueue();
+    const draining = worker.drainQueue();
+    await downloadStarted;
+    expect(jobs[0].status).toBe('ANALYZING');
+    jobs[0].status = 'CANCELLED';
+    worker.cancel(jobs[0].id);
+    finishDownload({ data: new Uint8Array(0), exceededLimit: false });
+    await draining;
     worker.stop();
 
-    expect(jobs[0].status).toBe('COMPLETED');
-    expect(jobs[0].lockedAt).toBeNull();
+    expect(jobs[0].status).toBe('CANCELLED');
   });
 
   it('marks review SUPERSEDED on retry if PR head has moved, and scopes detail by UserRepository', async () => {

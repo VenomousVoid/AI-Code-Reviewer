@@ -102,6 +102,12 @@ export class GeminiProvider implements LlmProvider {
     });
 
     const controller = new AbortController();
+    const abortFromCaller = () => controller.abort(input.signal?.reason);
+    if (input.signal?.aborted) {
+      abortFromCaller();
+    } else {
+      input.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    }
     const timeoutMs = input.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
@@ -132,6 +138,7 @@ export class GeminiProvider implements LlmProvider {
       throw mapGeminiSdkError(err);
     } finally {
       clearTimeout(timer);
+      input.signal?.removeEventListener('abort', abortFromCaller);
     }
   }
 }

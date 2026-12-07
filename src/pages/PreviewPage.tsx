@@ -454,6 +454,7 @@ export default function PreviewPage() {
               errorMessage={null}
               onRetryFetch={() => setMode('populated')}
               onRetryJob={() => toast.info('Preview retry triggered.')}
+              onCancelJob={() => toast.info('Preview cancellation triggered.')}
               backHref="/__preview/dashboard"
             />,
           )}

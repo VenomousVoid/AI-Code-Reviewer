@@ -159,9 +159,18 @@ function createMemoryRepo(initial: MemoryJob[], clock: () => number) {
     async loadJobContext(jobId) {
       return jobs.find((j) => j.id === jobId)?.context ?? null;
     },
+    async isJobActive(jobId) {
+      return ['QUEUED', 'FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
+        jobs.find((j) => j.id === jobId)?.status ?? '',
+      );
+    },
+    async isCancelled(jobId) {
+      return jobs.find((j) => j.id === jobId)?.status === 'CANCELLED';
+    },
     async touchStageLock(jobId, status) {
       const j = jobs.find((x) => x.id === jobId);
       if (j) j.status = status;
+      return Boolean(j);
     },
     async markSuperseded(jobId) {
       const j = jobs.find((x) => x.id === jobId);
@@ -225,6 +234,7 @@ function createMemoryRepo(initial: MemoryJob[], clock: () => number) {
         j.errorCode = input.errorCode;
         j.errorMessage = input.errorMessage;
       }
+      return Boolean(j);
     },
     async markFailed(jobId, input) {
       const j = jobs.find((x) => x.id === jobId);
@@ -235,6 +245,7 @@ function createMemoryRepo(initial: MemoryJob[], clock: () => number) {
         j.errorCode = input.errorCode;
         j.errorMessage = input.errorMessage;
       }
+      return Boolean(j);
     },
   };
   return { jobs, repo };
