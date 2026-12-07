@@ -164,7 +164,7 @@ BANNED: emojis, gradients, glow, glassmorphism, illustrations, charts, marketing
 
 SCREENS (nothing else)
 /login: centred card: product name, one line of text, "Sign in with GitHub". Signed-in users go to /dashboard; "/" redirects accordingly.
-Shell: sidebar with product name, Dashboard, Repositories, Settings; user login and Sign out at the bottom. Top bar with page title and, on the right, one primary "Install on GitHub" button (links to https://github.com/apps/SLUG/installations/new).
+Shell: sidebar with product name, Dashboard, Repositories, Settings; a quiet outline Install on GitHub button at the bottom of the sidebar, above Sign out (links to https://github.com/apps/SLUG/installations/new). The top bar contains only the page title. Orange stays reserved for the primary button, active nav icon, focus ring, links and running status.
 /dashboard: four stat cards (Reviews in last 30 days, Findings in last 30 days, Failed reviews, Enabled repositories), real counts only, no trend badges. Table of reviews with tabs All / In progress / Completed / Failed: repository, PR, status, publish status, findings, updated. Row opens detail. Pagination only when needed.
 /reviews/:id: PR title, repository, short SHA, "View on GitHub", status stepper, coverage notes, error message, Retry (only when allowed), findings grouped by severity then file: title, path:lines, explanation, why it matters, suggested direction, evidence references, confidence.
 /repositories: list with Enabled switch and Auto-publish switch, Sync button, consent dialog on first enable. Non-admins see switches read-only with the reason.

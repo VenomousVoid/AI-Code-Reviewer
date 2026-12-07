@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { RequestError } from 'octokit';
 import { describe, expect, it, vi } from 'vitest';
+import type { ReviewStage } from '@shared/schemas.ts';
 import { encryptSecret } from '../server/infra/crypto.ts';
 import { AppError } from '../server/infra/errors.ts';
 import type { ValidatedFinding } from '../server/modules/findings/validator.ts';
@@ -59,6 +60,18 @@ interface InMemoryJob extends ClaimedJobRow {
 
 function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number) {
   const jobs = initialJobs;
+  const setFailedStage = (job: InMemoryJob, failedStage: ReviewStage | null) => {
+    const metrics =
+      job.metrics && typeof job.metrics === 'object' && !Array.isArray(job.metrics)
+        ? { ...job.metrics }
+        : {};
+    if (failedStage === null) {
+      delete metrics.failedStage;
+    } else {
+      metrics.failedStage = failedStage;
+    }
+    job.metrics = metrics;
+  };
 
   const repo: typeof jobsRepository = {
     async recoverStaleJobs(staleBefore: Date) {
@@ -86,6 +99,7 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
       if (!candidate) return null;
       candidate.status = 'FETCHING';
       candidate.lockedAt = new Date(clock());
+      setFailedStage(candidate, null);
       return { ...candidate };
     },
 
@@ -160,6 +174,7 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
         job.lockedAt = null;
         job.errorCode = null;
         job.errorMessage = null;
+        setFailedStage(job, null);
       }
     },
 
@@ -177,6 +192,7 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
         job.lockedAt = null;
         job.errorCode = null;
         job.errorMessage = null;
+        setFailedStage(job, null);
       }
     },
 
@@ -189,6 +205,7 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
         job.lockedAt = null;
         job.errorCode = input.errorCode;
         job.errorMessage = input.errorMessage;
+        setFailedStage(job, input.failedStage);
       }
     },
 
@@ -200,6 +217,7 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
         job.lockedAt = null;
         job.errorCode = input.errorCode;
         job.errorMessage = input.errorMessage;
+        setFailedStage(job, input.failedStage);
       }
     },
   };
@@ -426,15 +444,34 @@ describe('worker job lifecycle', () => {
         return true;
       },
       async getPullRequest() {
+        return {
+          headSha: 'head_abc',
+          baseSha: 'base_000',
+          title: 'Add webhook handler',
+          htmlUrl: 'https://github.com/acme/repo/pull/12',
+          draft: false,
+          state: 'open',
+        };
+      },
+      async listPullRequestFiles() {
+        return [
+          {
+            filename: 'src/index.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 0,
+            changes: 1,
+            patch: '@@ -1,1 +1,2 @@\n+export const x = 1;',
+          },
+        ];
+      },
+      async downloadTarball() {
+        if (jobs[0].attempts > 0) {
+          expect(jobs[0].metrics).not.toHaveProperty('failedStage');
+        }
         throw new RequestError('Service Unavailable', 503, {
           request: { method: 'GET', url: 'https://api.github.com', headers: {} },
         });
-      },
-      async listPullRequestFiles() {
-        return [];
-      },
-      async downloadTarball() {
-        return { data: new Uint8Array(0), exceededLimit: false };
       },
       async listPullRequestReviews() {
         return [];
@@ -461,6 +498,7 @@ describe('worker job lifecycle', () => {
     expect(jobs[0].status).toBe('QUEUED');
     expect(jobs[0].attempts).toBe(1);
     expect(jobs[0].nextRunAt.getTime()).toBe(nowMs + 30_000);
+    expect(jobs[0].metrics).toHaveProperty('failedStage', 'ANALYZING');
 
     // Advance 30s -> Attempt 2 fails -> schedules 2m backoff
     nowMs += 30_000;
@@ -468,6 +506,7 @@ describe('worker job lifecycle', () => {
     expect(jobs[0].status).toBe('QUEUED');
     expect(jobs[0].attempts).toBe(2);
     expect(jobs[0].nextRunAt.getTime()).toBe(nowMs + 120_000);
+    expect(jobs[0].metrics).toHaveProperty('failedStage', 'ANALYZING');
 
     // Advance 2m -> Attempt 3 fails -> marks FAILED immediately
     nowMs += 120_000;
@@ -475,6 +514,7 @@ describe('worker job lifecycle', () => {
     expect(jobs[0].status).toBe('FAILED');
     expect(jobs[0].attempts).toBe(3);
     expect(jobs[0].errorCode).toBe('UPSTREAM_5XX');
+    expect(jobs[0].metrics).toHaveProperty('failedStage', 'ANALYZING');
     worker.stop();
   });
 
@@ -548,6 +588,8 @@ describe('worker job lifecycle', () => {
       findingsCount: 0,
       attempts: 3,
       maxAttempts: 3,
+      nextRunAt: new Date().toISOString(),
+      failedStage: null,
       errorCode: 'UPSTREAM_5XX',
       errorMessage: 'Temporary error',
       githubReviewId: null,

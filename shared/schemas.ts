@@ -94,6 +94,15 @@ export const ReviewStatusSchema = z.enum([
 
 export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
 
+export const ReviewStageSchema = z.enum([
+  'FETCHING',
+  'ANALYZING',
+  'VALIDATING',
+  'PUBLISHING',
+]);
+
+export type ReviewStage = z.infer<typeof ReviewStageSchema>;
+
 export const PublishStatusSchema = z.enum([
   'PENDING',
   'PUBLISHED',
@@ -206,6 +215,8 @@ export const ReviewDetailDtoSchema = ReviewListItemDtoSchema.extend({
   baseSha: z.string(),
   attempts: z.number().int().nonnegative(),
   maxAttempts: z.number().int().positive(),
+  nextRunAt: z.string(),
+  failedStage: ReviewStageSchema.nullable(),
   errorCode: z.string().nullable(),
   errorMessage: z.string().nullable(),
   githubReviewId: z.string().nullable(),

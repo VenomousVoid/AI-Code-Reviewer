@@ -17,12 +17,22 @@ import { RepositoriesView } from '@/pages/RepositoriesPage';
 import { ReviewDetailView } from '@/pages/ReviewDetailPage';
 import { SettingsView } from '@/pages/SettingsPage';
 
-type PreviewStateMode = 'populated' | 'loading' | 'empty' | 'partial' | 'error';
+type PreviewStateMode =
+  | 'populated'
+  | 'loading'
+  | 'empty'
+  | 'partial'
+  | 'error'
+  | 'retry-waiting'
+  | 'failed-analyzing'
+  | 'failed-legacy';
 
 const FIXTURE_USER = {
   login: 'octocat',
   avatarUrl: null,
 };
+
+const FIXTURE_NEXT_RUN_AT = new Date(Date.now() + 30_000).toISOString();
 
 const FIXTURE_REPOS: RepositoryDto[] = [
   {
@@ -107,6 +117,8 @@ const FIXTURE_DETAIL: ReviewDetailDto = {
   baseSha: '1234567890abcdef1234567890abcdef12345678',
   attempts: 1,
   maxAttempts: 3,
+  nextRunAt: FIXTURE_NEXT_RUN_AT,
+  failedStage: null,
   errorCode: null,
   errorMessage: null,
   githubReviewId: '8829103',
@@ -246,14 +258,23 @@ function PreviewToolbar({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['populated', 'loading', 'empty', 'partial', 'error'] as const).map((item) => (
+          {([
+            'populated',
+            'loading',
+            'empty',
+            'partial',
+            'error',
+            'retry-waiting',
+            'failed-analyzing',
+            'failed-legacy',
+          ] as const).map((item) => (
             <Button
               key={item}
               variant={mode === item ? 'primary' : 'secondary'}
               size="sm"
               onClick={() => setMode(item)}
             >
-              {item}
+              {item.replaceAll('-', ' ')}
             </Button>
           ))}
         </div>
@@ -313,7 +334,42 @@ export default function PreviewPage() {
   const detailData: ReviewDetailDto | undefined =
     mode === 'loading'
       ? undefined
-      : mode === 'partial'
+      : mode === 'retry-waiting'
+        ? {
+            ...FIXTURE_DETAIL,
+            status: 'QUEUED',
+            attempts: 1,
+            nextRunAt: FIXTURE_NEXT_RUN_AT,
+            errorCode: 'UPSTREAM_5XX',
+            errorMessage: 'GitHub returned a temporary server error.',
+            failedStage: 'ANALYZING',
+            canRetry: false,
+            findings: [],
+          }
+        : mode === 'failed-analyzing'
+          ? {
+              ...FIXTURE_DETAIL,
+              status: 'FAILED',
+              attempts: 3,
+              publishStatus: 'FAILED',
+              errorCode: 'UPSTREAM_5XX',
+              errorMessage: 'The analysis request failed after the final attempt.',
+              failedStage: 'ANALYZING',
+              canRetry: true,
+              findings: [],
+            }
+          : mode === 'failed-legacy'
+            ? {
+                ...FIXTURE_DETAIL,
+                status: 'FAILED',
+                attempts: 3,
+                errorCode: 'UPSTREAM_5XX',
+                errorMessage: 'This older job has no recorded failed stage.',
+                failedStage: null,
+                canRetry: true,
+                findings: [],
+              }
+            : mode === 'partial'
         ? {
             ...FIXTURE_DETAIL,
             status: 'PARTIALLY_COMPLETED',

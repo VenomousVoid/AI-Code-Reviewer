@@ -1,4 +1,5 @@
 import { RequestError } from 'octokit';
+import type { ReviewStage } from '@shared/schemas.ts';
 import { getConfig } from '../../config.ts';
 import { decryptSecret } from '../../infra/crypto.ts';
 import { logger } from '../../infra/logger.ts';
@@ -266,6 +267,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
 
   async function processClaimedJob(job: ClaimedJobRow): Promise<void> {
     let inPublishingStage = false;
+    let failedStage: ReviewStage = 'FETCHING';
 
     try {
       const ctx = await repo.loadJobContext(job.id);
@@ -313,6 +315,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
         if (storedFindings.length > 0) {
           inPublishingStage = true;
           await repo.touchStageLock(job.id, 'PUBLISHING');
+          failedStage = 'PUBLISHING';
 
           if (!ctx.autoPublish) {
             const latestPr = await ghApp.getPullRequest(
@@ -380,6 +383,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
       }
 
       await repo.touchStageLock(job.id, 'FETCHING');
+      failedStage = 'FETCHING';
 
       const pr = await ghApp.getPullRequest(
         ctx.githubInstallationId,
@@ -399,6 +403,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
       );
 
       await repo.touchStageLock(job.id, 'ANALYZING');
+      failedStage = 'ANALYZING';
 
       const hasTsJsChanges = files.some((file) => isTsJsFile(file.filename));
       let archiveResult:
@@ -481,6 +486,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
       });
 
       await repo.touchStageLock(job.id, 'VALIDATING');
+      failedStage = 'VALIDATING';
 
       const parsedDiff = parsePullRequestDiff(files);
       const validation = validateFindings({
@@ -527,6 +533,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
         findings: validation.accepted,
       });
 
+      failedStage = 'PUBLISHING';
       inPublishingStage = true;
       await runPublishStep({
         job,
@@ -551,6 +558,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
           nextRunAt,
           errorCode: classified.code,
           errorMessage: classified.message,
+          failedStage,
           publishStatus,
         });
         logger.warn(
@@ -567,6 +575,7 @@ export function createWorker(deps: WorkerDependencies = {}) {
           attempts: nextAttempts,
           errorCode: classified.code,
           errorMessage: classified.message,
+          failedStage,
           publishStatus,
         });
         logger.error(

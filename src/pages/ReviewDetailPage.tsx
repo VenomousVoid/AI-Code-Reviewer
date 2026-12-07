@@ -2,6 +2,7 @@ import {
   ACTIVE_REVIEW_STATUSES,
   type FindingDto,
   type ReviewDetailDto,
+  type ReviewStage,
   type ReviewStatus,
   type Severity,
 } from '@shared/schemas.ts';
@@ -40,30 +41,37 @@ const PIPELINE_STEPS: Array<{ key: ReviewStatus; label: string }> = [
 
 const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low'];
 
-function getStepState(
+export function getStepState(
   stepIndex: number,
-  review: ReviewDetailDto,
+  status: ReviewStatus,
+  failedStage: ReviewStage | null,
 ): 'done' | 'active' | 'pending' | 'failed' {
-  if (review.status === 'COMPLETED' || review.status === 'PARTIALLY_COMPLETED') {
+  if (status === 'COMPLETED' || status === 'PARTIALLY_COMPLETED') {
     return 'done';
   }
-  if (review.status === 'FAILED') {
-    if (review.publishStatus === 'FAILED' && review.findings.length > 0) {
-      // Publishing step (index 4) failed after analysis & validation succeeded
-      if (stepIndex < 4) return 'done';
-      if (stepIndex === 4) return 'failed';
-      return 'pending';
-    }
-    return stepIndex === 0 ? 'failed' : 'pending';
+  if (status === 'FAILED') {
+    const failedIndex = PIPELINE_STEPS.findIndex((step) => step.key === failedStage);
+    if (failedIndex === -1) return 'pending';
+    if (stepIndex < failedIndex) return 'done';
+    return stepIndex === failedIndex ? 'failed' : 'pending';
   }
-  if (review.status === 'SUPERSEDED') {
+  if (status === 'SUPERSEDED') {
     return 'pending';
   }
-  const activeIdx = PIPELINE_STEPS.findIndex((s) => s.key === review.status);
+  const activeIdx = PIPELINE_STEPS.findIndex((s) => s.key === status);
   if (activeIdx === -1) return 'pending';
   if (stepIndex < activeIdx) return 'done';
   if (stepIndex === activeIdx) return 'active';
   return 'pending';
+}
+
+export function getReviewErrorNotice(
+  status: ReviewStatus,
+  attempts: number,
+): 'failed' | 'retrying' | null {
+  if (status === 'FAILED') return 'failed';
+  if (status === 'QUEUED' && attempts > 0) return 'retrying';
+  return null;
 }
 
 function groupFindings(findings: FindingDto[]) {
@@ -122,6 +130,7 @@ export function ReviewDetailView({
   }
 
   const grouped = groupFindings(review.findings);
+  const errorNotice = getReviewErrorNotice(review.status, review.attempts);
 
   return (
     <div className="space-y-6">
@@ -186,7 +195,7 @@ export function ReviewDetailView({
         <CardContent className="border-t border-border pt-5">
           <ol className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {PIPELINE_STEPS.map((step, index) => {
-              const state = getStepState(index, review);
+              const state = getStepState(index, review.status, review.failedStage);
               return (
                 <li
                   key={step.key}
@@ -210,7 +219,9 @@ export function ReviewDetailView({
                       {index + 1}.
                     </span>
                   )}
-                  <span className="truncate font-medium">{step.label}</span>
+                  <span className="truncate font-medium">
+                    {state === 'failed' ? `${step.label} failed` : step.label}
+                  </span>
                 </li>
               );
             })}
@@ -219,7 +230,7 @@ export function ReviewDetailView({
       </Card>
 
       {/* Error Message */}
-      {review.errorMessage ? (
+      {errorNotice === 'failed' && review.errorMessage ? (
         <Card className="border-danger/50">
           <CardContent className="flex items-start gap-3 pt-5">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-danger" strokeWidth={1.75} />
@@ -229,6 +240,20 @@ export function ReviewDetailView({
               </p>
               <p className="text-[14px] text-text">{review.errorMessage}</p>
             </div>
+          </CardContent>
+        </Card>
+      ) : null}
+      {errorNotice === 'retrying' ? (
+        <Card className="border-amber-500/40">
+          <CardContent className="flex items-start gap-3 pt-5">
+            <AlertTriangle
+              className="mt-0.5 h-5 w-5 shrink-0 text-amber-400"
+              strokeWidth={1.75}
+            />
+            <p className="text-[14px] text-amber-300">
+              Attempt {review.attempts} of {review.maxAttempts} failed:{' '}
+              {review.errorMessage ?? 'Unknown error'}. Retrying automatically.
+            </p>
           </CardContent>
         </Card>
       ) : null}
@@ -423,7 +448,12 @@ export function ReviewDetailView({
         </h2>
 
         {grouped.length === 0 ? (
-          ACTIVE_REVIEW_STATUSES.has(review.status) ? (
+          review.status === 'QUEUED' && review.attempts > 0 ? (
+            <EmptyState
+              title="Retry scheduled"
+              description="The review will continue automatically when the retry starts."
+            />
+          ) : ACTIVE_REVIEW_STATUSES.has(review.status) ? (
             <EmptyState
               title="Analysis in progress"
               description="Validated findings will appear here once context extraction, Gemini review, and validation complete."

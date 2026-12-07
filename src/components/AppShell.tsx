@@ -32,12 +32,14 @@ const NAV_ITEMS = [
 
 function SidebarBody({
   user,
+  installHref,
   onSignOut,
   signingOut,
   onNavigate,
   basePath = '',
 }: {
   user: Pick<UserDto, 'login' | 'avatarUrl'>;
+  installHref: string | null;
   onSignOut: () => void | Promise<void>;
   signingOut?: boolean;
   onNavigate?: () => void;
@@ -89,6 +91,24 @@ function SidebarBody({
       </div>
 
       <div className="border-t border-border p-3">
+        {installHref ? (
+          <a
+            href={installHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              buttonVariants({
+                variant: 'ghost',
+                size: 'sm',
+                className: 'w-full justify-start border border-border',
+              }),
+            )}
+          >
+            <span>Install on GitHub</span>
+            <ExternalLink className="h-4 w-4" strokeWidth={1.75} />
+          </a>
+        ) : null}
+
         <div className="flex items-center justify-between gap-2 px-2 py-2">
           <div className="flex min-w-0 items-center gap-2.5">
             {user.avatarUrl ? (
@@ -147,6 +167,7 @@ export function AppShell({
         <div className="sticky top-0 h-screen">
           <SidebarBody
             user={user}
+            installHref={installHref}
             onSignOut={onSignOut}
             signingOut={signingOut}
             basePath={basePath}
@@ -171,6 +192,7 @@ export function AppShell({
             </RadixDialog.Close>
             <SidebarBody
               user={user}
+              installHref={installHref}
               onSignOut={onSignOut}
               signingOut={signingOut}
               onNavigate={() => setMobileOpen(false)}
@@ -182,7 +204,7 @@ export function AppShell({
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border px-4 sm:px-6">
+        <header className="flex h-14 shrink-0 items-center gap-4 border-b border-border px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <Button
               variant="ghost"
@@ -198,17 +220,6 @@ export function AppShell({
             </h1>
           </div>
 
-          {installHref ? (
-            <a
-              href={installHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={cn(buttonVariants({ variant: 'primary', size: 'sm' }))}
-            >
-              <span>Install on GitHub</span>
-              <ExternalLink className="h-4 w-4" strokeWidth={1.75} />
-            </a>
-          ) : null}
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-6">

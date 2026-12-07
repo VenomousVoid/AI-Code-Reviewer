@@ -1,5 +1,6 @@
 import {
   ConfidenceSchema,
+  ReviewStageSchema,
   SeveritySchema,
   type Confidence,
   type DashboardStatsDto,
@@ -10,6 +11,7 @@ import {
   type ReviewFilterTab,
   type ReviewListItemDto,
   type ReviewMetrics,
+  type ReviewStage,
   type Severity,
 } from '@shared/schemas.ts';
 import {
@@ -152,6 +154,16 @@ function parseMetrics(json: Prisma.JsonValue): ReviewMetrics | null {
   };
 }
 
+function parseFailedStage(json: Prisma.JsonValue): ReviewStage | null {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    return null;
+  }
+  const parsed = ReviewStageSchema.safeParse(
+    (json as Record<string, unknown>).failedStage,
+  );
+  return parsed.success ? parsed.data : null;
+}
+
 function parseEvidence(json: Prisma.JsonValue): EvidenceReference[] {
   if (!Array.isArray(json)) return [];
   const refs: EvidenceReference[] = [];
@@ -264,6 +276,7 @@ function mapDetail(row: {
   publishStatus: PublishStatus;
   attempts: number;
   maxAttempts: number;
+  nextRunAt: Date;
   errorCode: string | null;
   errorMessage: string | null;
   githubReviewId: string | null;
@@ -290,6 +303,8 @@ function mapDetail(row: {
     baseSha: row.baseSha,
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
+    nextRunAt: row.nextRunAt.toISOString(),
+    failedStage: parseFailedStage(row.metrics),
     errorCode: row.errorCode,
     errorMessage: row.errorMessage,
     githubReviewId: row.githubReviewId,
