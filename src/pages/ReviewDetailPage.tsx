@@ -1,5 +1,6 @@
 import {
   ACTIVE_REVIEW_STATUSES,
+  USER_CANCELLED_ERROR_CODE,
   type FindingDto,
   type ReviewDetailDto,
   type ReviewStage,
@@ -74,6 +75,15 @@ export function getReviewErrorNotice(
   if (status === 'FAILED') return 'failed';
   if (status === 'QUEUED' && attempts > 0) return 'retrying';
   return null;
+}
+
+export function shouldShowRetryButton(
+  review: Pick<ReviewDetailDto, 'status' | 'canRetry'>,
+): boolean {
+  return (
+    review.canRetry &&
+    (review.status === 'FAILED' || review.status === 'PARTIALLY_COMPLETED')
+  );
 }
 
 export function formatRetryCountdown(seconds: number): string {
@@ -230,7 +240,7 @@ export function ReviewDetailView({
                 <span>{cancellingJob ? 'Cancelling...' : 'Cancel Review'}</span>
               </Button>
             ) : null}
-            {review.canRetry ? (
+            {shouldShowRetryButton(review) ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -287,12 +297,6 @@ export function ReviewDetailView({
                 </li>
               );
             })}
-            {review.status === 'CANCELLED' ? (
-              <li className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px] text-text-muted">
-                <Ban className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                <span className="truncate font-medium">Cancelled</span>
-              </li>
-            ) : null}
           </ol>
         </CardContent>
       </Card>
@@ -520,11 +524,6 @@ export function ReviewDetailView({
               title="Review did not complete"
               description="Findings could not be produced because the review failed before completion."
             />
-          ) : review.status === 'CANCELLED' ? (
-            <EmptyState
-              title="Review cancelled"
-              description="This review was cancelled before it could finish."
-            />
           ) : review.status === 'SUPERSEDED' ? (
             <EmptyState
               title="Review superseded"
@@ -644,8 +643,14 @@ export function ReviewDetailPage() {
     onSuccess: async (updated) => {
       await queryClient.cancelQueries({ queryKey: ['review', id] });
       queryClient.setQueryData(['review', id], updated);
-      toast[updated.status === 'CANCELLED' ? 'success' : 'info'](
-        updated.status === 'CANCELLED'
+      toast[
+        updated.status === 'FAILED' &&
+        updated.errorCode === USER_CANCELLED_ERROR_CODE
+          ? 'success'
+          : 'info'
+      ](
+        updated.status === 'FAILED' &&
+        updated.errorCode === USER_CANCELLED_ERROR_CODE
           ? 'Review cancelled.'
           : `Review is already ${updated.status.toLowerCase().replaceAll('_', ' ')}.`,
       );

@@ -89,11 +89,13 @@ export const ReviewStatusSchema = z.enum([
   'COMPLETED',
   'PARTIALLY_COMPLETED',
   'FAILED',
-  'CANCELLED',
   'SUPERSEDED',
 ]);
 
 export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
+
+export const USER_CANCELLED_ERROR_CODE = 'USER_CANCELLED';
+export const USER_CANCELLED_ERROR_MESSAGE = 'Cancelled by user';
 
 export const ReviewStageSchema = z.enum([
   'FETCHING',

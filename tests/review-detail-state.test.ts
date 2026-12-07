@@ -3,6 +3,7 @@ import {
   formatRetryCountdown,
   getReviewErrorNotice,
   getStepState,
+  shouldShowRetryButton,
 } from '../src/pages/ReviewDetailPage.tsx';
 
 describe('review detail retry and failure states', () => {
@@ -25,6 +26,14 @@ describe('review detail retry and failure states', () => {
     expect([0, 1, 2, 3, 4, 5].map((index) =>
       getStepState(index, 'FAILED', null),
     )).toEqual(['pending', 'pending', 'pending', 'pending', 'pending', 'pending']);
+  });
+
+  it('offers Retry for eligible failed reviews, including user-cancelled failures', () => {
+    expect(shouldShowRetryButton({ status: 'FAILED', canRetry: true })).toBe(true);
+    expect(
+      shouldShowRetryButton({ status: 'PARTIALLY_COMPLETED', canRetry: true }),
+    ).toBe(true);
+    expect(shouldShowRetryButton({ status: 'FAILED', canRetry: false })).toBe(false);
   });
 
   it('formats the scheduled retry countdown in MM:SS', () => {

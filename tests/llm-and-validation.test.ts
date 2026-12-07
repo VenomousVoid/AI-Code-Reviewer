@@ -160,12 +160,13 @@ function createMemoryRepo(initial: MemoryJob[], clock: () => number) {
       return jobs.find((j) => j.id === jobId)?.context ?? null;
     },
     async isJobActive(jobId) {
-      return ['QUEUED', 'FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
+      return ['FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
         jobs.find((j) => j.id === jobId)?.status ?? '',
       );
     },
     async isCancelled(jobId) {
-      return jobs.find((j) => j.id === jobId)?.status === 'CANCELLED';
+      const job = jobs.find((j) => j.id === jobId);
+      return job?.errorCode === 'USER_CANCELLED';
     },
     async touchStageLock(jobId, status) {
       const j = jobs.find((x) => x.id === jobId);

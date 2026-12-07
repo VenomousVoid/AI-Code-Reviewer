@@ -104,6 +104,8 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
       candidate.status = 'FETCHING';
       candidate.lockedAt = new Date(clock());
       setFailedStage(candidate, null);
+      candidate.errorCode = null;
+      candidate.errorMessage = null;
       return { ...candidate };
     },
 
@@ -119,22 +121,29 @@ function createInMemoryJobsRepo(initialJobs: InMemoryJob[], clock: () => number)
     },
 
     async isJobActive(jobId: string) {
-      return ['QUEUED', 'FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
+      return ['FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
         jobs.find((j) => j.id === jobId)?.status ?? '',
       );
     },
 
     async isCancelled(jobId: string) {
-      return jobs.find((j) => j.id === jobId)?.status === 'CANCELLED';
+      const job = jobs.find((j) => j.id === jobId);
+      return job?.errorCode === 'USER_CANCELLED';
     },
 
     async touchStageLock(jobId, status) {
       const job = jobs.find((j) => j.id === jobId);
-      if (job) {
+      const active = Boolean(
+        job &&
+          ['FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
+            job.status,
+          ),
+      );
+      if (job && active) {
         job.status = status;
         job.lockedAt = new Date(clock());
       }
-      return Boolean(job);
+      return active;
     },
 
     async markSuperseded(jobId) {
@@ -293,6 +302,24 @@ function makeJob(overrides: Partial<InMemoryJob> = {}): InMemoryJob {
 }
 
 describe('worker job lifecycle', () => {
+  it('clears previous failure metadata when the retried job is claimed', async () => {
+    const nowMs = 1_700_000_000_000;
+    const job = makeJob({
+      status: 'QUEUED',
+      errorCode: 'USER_CANCELLED',
+      errorMessage: 'Cancelled by user',
+      metrics: { failedStage: 'ANALYZING' },
+    });
+    const { repo } = createInMemoryJobsRepo([job], () => nowMs);
+
+    const claimed = await repo.claimNextJob();
+
+    expect(claimed?.status).toBe('FETCHING');
+    expect(claimed?.errorCode).toBeNull();
+    expect(claimed?.errorMessage).toBeNull();
+    expect(claimed?.metrics).not.toHaveProperty('failedStage');
+  });
+
   it('fetches PR metadata, diff files, and tarball, storing only snippet references and counts', async () => {
     const nowMs = 1_700_000_000_000;
     const job = makeJob();
@@ -564,6 +591,7 @@ describe('worker job lifecycle', () => {
     const pendingDownload = new Promise<TarballDownloadResult>((resolve) => {
       finishDownload = resolve;
     });
+    const createPullRequestReview = vi.fn().mockResolvedValue({ id: 1 });
     const ghApp: GitHubAppClient = {
       async checkUserRepositoryAccess() {
         return true;
@@ -601,7 +629,7 @@ describe('worker job lifecycle', () => {
         return [];
       },
       async createPullRequestReview() {
-        return { id: 1 };
+        return createPullRequestReview();
       },
     };
     const llmProvider: LlmProvider = {
@@ -622,13 +650,48 @@ describe('worker job lifecycle', () => {
     const draining = worker.drainQueue();
     await downloadStarted;
     expect(jobs[0].status).toBe('ANALYZING');
-    jobs[0].status = 'CANCELLED';
+    jobs[0].status = 'FAILED';
+    jobs[0].errorCode = 'USER_CANCELLED';
+    jobs[0].errorMessage = 'Cancelled by user';
     worker.cancel(jobs[0].id);
     finishDownload({ data: new Uint8Array(0), exceededLimit: false });
     await draining;
     worker.stop();
 
-    expect(jobs[0].status).toBe('CANCELLED');
+    expect(jobs[0].status).toBe('FAILED');
+    expect(jobs[0].errorCode).toBe('USER_CANCELLED');
+    expect(jobs[0].errorMessage).toBe('Cancelled by user');
+    expect(createPullRequestReview).not.toHaveBeenCalled();
+  });
+
+  it('does not execute a scheduled retry after cancellation changes the job to FAILED', async () => {
+    let nowMs = 1_700_000_000_000;
+    const job = makeJob({
+      status: 'FAILED',
+      attempts: 1,
+      errorCode: 'USER_CANCELLED',
+      errorMessage: 'Cancelled by user',
+      nextRunAt: new Date(nowMs + 30_000),
+    });
+    const { repo } = createInMemoryJobsRepo([job], () => nowMs);
+    const getPullRequest = vi.fn();
+    const worker = createWorker({
+      jobsRepo: repo,
+      githubApp: { getPullRequest } as never,
+      llmProvider: new MockProvider(() => {
+        throw new Error('A cancelled retry must not run.');
+      }),
+      encryptionKey: TEST_ENCRYPTION_KEY,
+      geminiModel: 'gemini-3.8-flash',
+      now: () => nowMs,
+    });
+
+    nowMs += 30_000;
+    await worker.drainQueue();
+    worker.stop();
+
+    expect(job.status).toBe('FAILED');
+    expect(getPullRequest).not.toHaveBeenCalled();
   });
 
   it('marks review SUPERSEDED on retry if PR head has moved, and scopes detail by UserRepository', async () => {

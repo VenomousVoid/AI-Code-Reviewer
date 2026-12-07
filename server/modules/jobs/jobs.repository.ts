@@ -1,6 +1,7 @@
 import {
   ConfidenceSchema,
   SeveritySchema,
+  USER_CANCELLED_ERROR_CODE,
   type EvidenceReference,
 } from '@shared/schemas.ts';
 import {
@@ -83,7 +84,6 @@ export interface JobContextRecord {
 }
 
 const ACTIVE_JOB_STATUSES: ReviewJobStatus[] = [
-  'QUEUED',
   'FETCHING',
   'ANALYZING',
   'VALIDATING',
@@ -119,6 +119,8 @@ export const jobsRepository = {
       SET
         status = 'FETCHING'::"ReviewJobStatus",
         metrics = COALESCE(metrics, '{}'::jsonb) - 'failedStage',
+        error_code = NULL,
+        error_message = NULL,
         locked_at = now(),
         updated_at = now()
       WHERE id = (
@@ -217,9 +219,9 @@ export const jobsRepository = {
     const prisma = getPrisma();
     const job = await prisma.reviewJob.findUnique({
       where: { id: jobId },
-      select: { status: true },
+      select: { status: true, errorCode: true },
     });
-    return job?.status === 'CANCELLED';
+    return job?.errorCode === USER_CANCELLED_ERROR_CODE;
   },
 
   async isJobActive(jobId: string): Promise<boolean> {

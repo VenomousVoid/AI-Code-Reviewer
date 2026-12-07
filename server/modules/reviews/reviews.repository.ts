@@ -2,6 +2,8 @@ import {
   ConfidenceSchema,
   ReviewStageSchema,
   SeveritySchema,
+  USER_CANCELLED_ERROR_CODE,
+  USER_CANCELLED_ERROR_MESSAGE,
   type Confidence,
   type DashboardStatsDto,
   type EvidenceReference,
@@ -492,10 +494,10 @@ export const reviewsRepository = {
           },
         },
         data: {
-          status: 'CANCELLED',
+          status: 'FAILED',
           lockedAt: null,
-          errorCode: null,
-          errorMessage: null,
+          errorCode: USER_CANCELLED_ERROR_CODE,
+          errorMessage: USER_CANCELLED_ERROR_MESSAGE,
         },
       });
 
@@ -520,7 +522,7 @@ export const reviewsRepository = {
     userId: string,
     jobId: string,
     options: { autoPublish: boolean; publishOnly: boolean },
-  ): Promise<ReviewDetailDto> {
+  ): Promise<ReviewDetailDto | null> {
     const prisma = getPrisma();
     return prisma.$transaction(async (tx) => {
       const nextPublishStatus: PublishStatus = !options.autoPublish
@@ -529,7 +531,7 @@ export const reviewsRepository = {
           ? 'FAILED'
           : 'PENDING';
 
-      await tx.reviewJob.updateMany({
+      const updated = await tx.reviewJob.updateMany({
         where: {
           id: jobId,
           status: { in: ['FAILED', 'PARTIALLY_COMPLETED'] },
@@ -544,10 +546,11 @@ export const reviewsRepository = {
           attempts: 0,
           nextRunAt: new Date(),
           lockedAt: null,
-          errorCode: null,
-          errorMessage: null,
         },
       });
+      if (updated.count !== 1) {
+        return null;
+      }
       const row = await tx.reviewJob.findFirstOrThrow({
         where: {
           id: jobId,

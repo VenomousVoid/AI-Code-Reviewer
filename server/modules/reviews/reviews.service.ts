@@ -1,8 +1,9 @@
-import type {
-  DashboardResponse,
-  ReviewDetailDto,
-  ReviewFilterTab,
-  ReviewsListResponse,
+import {
+  USER_CANCELLED_ERROR_CODE,
+  type DashboardResponse,
+  type ReviewDetailDto,
+  type ReviewFilterTab,
+  type ReviewsListResponse,
 } from '@shared/schemas.ts';
 import { AppError } from '../../infra/errors.ts';
 import { logger } from '../../infra/logger.ts';
@@ -80,7 +81,7 @@ export function createReviewsService(
         autoPublish: record.repositoryAutoPublish,
         publishOnly,
       });
-      if (reset.status !== 'QUEUED') {
+      if (!reset) {
         throw new AppError(
           409,
           'INVALID_RETRY_STATE',
@@ -97,7 +98,10 @@ export function createReviewsService(
       if (!updated) {
         throw new AppError(404, 'NOT_FOUND', 'Review not found.');
       }
-      if (updated.status === 'CANCELLED') {
+      if (
+        updated.status === 'FAILED' &&
+        updated.errorCode === USER_CANCELLED_ERROR_CODE
+      ) {
         onWakeWorker(jobId);
         logger.info({ jobId }, 'Review cancellation completed');
       }

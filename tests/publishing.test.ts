@@ -152,12 +152,13 @@ function createPublishingMemoryRepo(initialJobs: MemoryJob[], clock: () => numbe
       return jobs.find((j) => j.id === jobId)?.context ?? null;
     },
     async isJobActive(jobId) {
-      return ['QUEUED', 'FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
+      return ['FETCHING', 'ANALYZING', 'VALIDATING', 'PUBLISHING'].includes(
         jobs.find((j) => j.id === jobId)?.status ?? '',
       );
     },
     async isCancelled(jobId) {
-      return jobs.find((j) => j.id === jobId)?.status === 'CANCELLED';
+      const job = jobs.find((j) => j.id === jobId);
+      return job?.errorCode === 'USER_CANCELLED';
     },
     async listFindingsForJob(jobId) {
       const job = jobs.find((j) => j.id === jobId);
