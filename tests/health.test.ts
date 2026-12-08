@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app.ts';
 import { loadConfig, resetConfigForTests } from '../server/config.ts';
+import { wakeInProcessWorker, worker } from '../server/modules/jobs/worker.service.ts';
 
 const VALID_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64');
 
@@ -63,5 +64,15 @@ describe('health endpoint and config validation', () => {
         PORT: '3000',
       }),
     ).toThrow(/Missing or invalid required environment variables/);
+  });
+
+  it('wakes the in-process worker once without starting an interval poller', () => {
+    const wake = vi.spyOn(worker, 'wake').mockImplementation(() => {});
+    const startPolling = vi.spyOn(worker, 'startPolling').mockImplementation(() => {});
+
+    wakeInProcessWorker(true);
+
+    expect(wake).toHaveBeenCalledOnce();
+    expect(startPolling).not.toHaveBeenCalled();
   });
 });

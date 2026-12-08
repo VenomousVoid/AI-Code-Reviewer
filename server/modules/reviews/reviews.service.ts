@@ -148,6 +148,15 @@ export function createReviewsService(
         );
       }
 
+      const reserved = await reviewsRepository.reserveManualPublish(userId, jobId);
+      if (!reserved) {
+        throw new AppError(
+          409,
+          'PUBLISH_IN_PROGRESS',
+          'Publishing is already in progress or not allowed.',
+        );
+      }
+
       try {
         const result = await publishReviewJob({
           jobId,
@@ -162,6 +171,11 @@ export function createReviewsService(
           githubApp: ghApp,
         });
         if (result.outcome === 'SUPERSEDED') {
+          await reviewsRepository.markManualPublishFailed(
+            userId,
+            jobId,
+            'This pull request has new commits since this review. These findings may be outdated.',
+          );
           throw new AppError(
             409,
             'PULL_REQUEST_UPDATED',
@@ -169,6 +183,7 @@ export function createReviewsService(
           );
         }
         if (result.outcome === 'NOTHING_TO_PUBLISH') {
+          await reviewsRepository.markManualPublishFailed(userId, jobId);
           throw new AppError(
             409,
             'NOTHING_TO_PUBLISH',

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewDetailDto } from '../shared/schemas.ts';
 import type { GitHubAppClient } from '../server/modules/github/github.app.ts';
 import { reviewsRepository, type ScopedReviewRecord } from '../server/modules/reviews/reviews.repository.ts';
@@ -85,6 +85,11 @@ function github(headSha = 'head_sha') {
 describe('manual publishing', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  beforeEach(() => {
+    vi.spyOn(reviewsRepository, 'reserveManualPublish').mockResolvedValue(true);
+    vi.spyOn(reviewsRepository, 'markManualPublishFailed').mockResolvedValue();
+  });
+
   it('publishes unpublished findings and records their published time without invoking an LLM', async () => {
     const current = record();
     const { client, createPullRequestReview } = github();
@@ -123,6 +128,56 @@ describe('manual publishing', () => {
     await service.publishReview('user_1', 'job_1');
     await expect(service.publishReview('user_1', 'job_1')).rejects.toMatchObject({ statusCode: 409 });
     expect(createPullRequestReview).toHaveBeenCalledOnce();
+  });
+
+  it('allows only one of two simultaneous publish attempts to create a review', async () => {
+    const current = record();
+    const { client, createPullRequestReview } = github();
+    vi.spyOn(reviewsRepository, 'findScopedById').mockResolvedValue(current);
+    vi.spyOn(reviewsRepository, 'reserveManualPublish')
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    vi.spyOn(reviewsRepository, 'markManualPublishCompleted').mockResolvedValue(
+      detail({ publishStatus: 'PUBLISHED' }),
+    );
+    const service = createReviewsService(client);
+
+    const results = await Promise.allSettled([
+      service.publishReview('user_1', 'job_1'),
+      service.publishReview('user_1', 'job_1'),
+    ]);
+
+    expect(createPullRequestReview).toHaveBeenCalledOnce();
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    const rejected = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    expect(rejected?.reason).toMatchObject({
+      statusCode: 409,
+      message: 'Publishing is already in progress or not allowed.',
+    });
+  });
+
+  it('marks a failed GitHub publish as FAILED and permits a later publish', async () => {
+    const current = record();
+    const { client, createPullRequestReview } = github();
+    createPullRequestReview.mockRejectedValueOnce(new Error('GitHub unavailable'));
+    vi.spyOn(reviewsRepository, 'findScopedById').mockResolvedValue(current);
+    const failed = vi.spyOn(reviewsRepository, 'markManualPublishFailed').mockResolvedValue();
+    vi.spyOn(reviewsRepository, 'markManualPublishCompleted').mockResolvedValue(
+      detail({ publishStatus: 'PUBLISHED' }),
+    );
+    const service = createReviewsService(client);
+
+    await expect(service.publishReview('user_1', 'job_1')).rejects.toMatchObject({
+      statusCode: 502,
+    });
+    await expect(service.publishReview('user_1', 'job_1')).resolves.toMatchObject({
+      publishStatus: 'PUBLISHED',
+    });
+    expect(failed).toHaveBeenCalledWith('user_1', 'job_1');
+    expect(createPullRequestReview).toHaveBeenCalledTimes(2);
   });
 
   it('rejects moved PR heads without posting', async () => {

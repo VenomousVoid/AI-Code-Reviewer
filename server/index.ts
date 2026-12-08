@@ -2,7 +2,7 @@ import { createApp } from './app.ts';
 import { getConfig } from './config.ts';
 import { disconnectDatabase } from './infra/database.ts';
 import { logger } from './infra/logger.ts';
-import { worker } from './modules/jobs/worker.service.ts';
+import { wakeInProcessWorker, worker } from './modules/jobs/worker.service.ts';
 
 async function startServer(): Promise<void> {
   const config = getConfig();
@@ -28,8 +28,7 @@ async function startServer(): Promise<void> {
     );
 
     if (config.runWorkerInProcess && config.configured) {
-      // Keep stale-lock recovery running even when no new webhook arrives.
-      worker.startPolling(15_000);
+      wakeInProcessWorker(config.configured);
     }
   });
 

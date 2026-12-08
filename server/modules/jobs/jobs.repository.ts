@@ -93,7 +93,7 @@ const ACTIVE_JOB_STATUSES: ReviewJobStatus[] = [
 export const jobsRepository = {
   async recoverStaleJobs(staleBefore: Date): Promise<number> {
     const prisma = getPrisma();
-    return prisma.$executeRaw`
+    const recoveredActive = await prisma.$executeRaw`
       UPDATE review_jobs
       SET
         status = 'FAILED'::"ReviewJobStatus",
@@ -110,6 +110,22 @@ export const jobsRepository = {
       )
         AND locked_at < ${staleBefore}
     `;
+    const recoveredTerminalPublish = await prisma.$executeRaw`
+      UPDATE review_jobs
+      SET
+        publish_status = 'FAILED'::"PublishStatus",
+        error_code = 'PUBLISH_FAILED',
+        error_message = 'Unable to publish findings to GitHub. Please try again.',
+        locked_at = NULL,
+        updated_at = now()
+      WHERE status IN (
+        'COMPLETED'::"ReviewJobStatus",
+        'PARTIALLY_COMPLETED'::"ReviewJobStatus"
+      )
+        AND publish_status = 'PENDING'::"PublishStatus"
+        AND locked_at < ${staleBefore}
+    `;
+    return Number(recoveredActive) + Number(recoveredTerminalPublish);
   },
 
   async claimNextJob(): Promise<ClaimedJobRow | null> {

@@ -460,7 +460,7 @@ export const reviewsRepository = {
       const eligible = {
         id: jobId,
         status: { in: ['COMPLETED', 'PARTIALLY_COMPLETED'] as ReviewJobStatus[] },
-        publishStatus: { in: ['DISABLED', 'FAILED'] as PublishStatus[] },
+        publishStatus: 'PENDING' as PublishStatus,
         repository: {
           removedAt: null,
           userRepositories: { some: { userId, isAdmin: true } },
@@ -471,6 +471,7 @@ export const reviewsRepository = {
         data: {
           publishStatus: 'PUBLISHED',
           ...(input.githubReviewId !== null ? { githubReviewId: input.githubReviewId } : {}),
+          lockedAt: null,
           errorCode: null,
           errorMessage: null,
         },
@@ -494,9 +495,9 @@ export const reviewsRepository = {
     });
   },
 
-  async markManualPublishFailed(userId: string, jobId: string): Promise<void> {
+  async reserveManualPublish(userId: string, jobId: string): Promise<boolean> {
     const prisma = getPrisma();
-    await prisma.reviewJob.updateMany({
+    const updated = await prisma.reviewJob.updateMany({
       where: {
         id: jobId,
         status: { in: ['COMPLETED', 'PARTIALLY_COMPLETED'] },
@@ -507,9 +508,36 @@ export const reviewsRepository = {
         },
       },
       data: {
+        publishStatus: 'PENDING',
+        lockedAt: new Date(),
+        errorCode: null,
+        errorMessage: null,
+      },
+    });
+    return updated.count === 1;
+  },
+
+  async markManualPublishFailed(
+    userId: string,
+    jobId: string,
+    errorMessage = 'Unable to publish findings to GitHub. Please try again.',
+  ): Promise<void> {
+    const prisma = getPrisma();
+    await prisma.reviewJob.updateMany({
+      where: {
+        id: jobId,
+        status: { in: ['COMPLETED', 'PARTIALLY_COMPLETED'] },
+        publishStatus: 'PENDING',
+        repository: {
+          removedAt: null,
+          userRepositories: { some: { userId, isAdmin: true } },
+        },
+      },
+      data: {
         publishStatus: 'FAILED',
+        lockedAt: null,
         errorCode: 'PUBLISH_FAILED',
-        errorMessage: 'Unable to publish findings to GitHub. Please try again.',
+        errorMessage,
       },
     });
   },

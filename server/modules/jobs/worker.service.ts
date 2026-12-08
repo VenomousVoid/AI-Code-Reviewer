@@ -828,3 +828,9 @@ export function createWorker(deps: WorkerDependencies = {}) {
 }
 
 export const worker = createWorker();
+
+export function wakeInProcessWorker(configured: boolean): void {
+  if (configured) {
+    worker.wake();
+  }
+}
