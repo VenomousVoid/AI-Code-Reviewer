@@ -403,7 +403,11 @@ export function createWorker(deps: WorkerDependencies = {}) {
       }
       const ctx = await repo.loadJobContext(job.id);
       if (!ctx) {
-        return;
+        throw new JobExecutionError(
+          'MISSING_JOB_CONTEXT',
+          'Review job context is no longer available.',
+          false,
+        );
       }
       await ensureActive(job.id);
 

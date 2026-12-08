@@ -28,7 +28,8 @@ async function startServer(): Promise<void> {
     );
 
     if (config.runWorkerInProcess && config.configured) {
-      worker.wake();
+      // Keep stale-lock recovery running even when no new webhook arrives.
+      worker.startPolling(15_000);
     }
   });
 

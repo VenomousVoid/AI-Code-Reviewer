@@ -56,7 +56,7 @@ function buildInMemoryTarGz(entries: Record<string, string>): Uint8Array {
 }
 
 interface InMemoryJob extends ClaimedJobRow {
-  context: JobContextRecord;
+  context?: JobContextRecord;
   savedFindings?: ValidatedFinding[];
 }
 
@@ -318,6 +318,24 @@ describe('worker job lifecycle', () => {
     expect(claimed?.errorCode).toBeNull();
     expect(claimed?.errorMessage).toBeNull();
     expect(claimed?.metrics).not.toHaveProperty('failedStage');
+  });
+
+  it('fails a claimed job when its context is unavailable', async () => {
+    const nowMs = 1_700_000_000_000;
+    const job = makeJob({ context: undefined });
+    const { jobs, repo } = createInMemoryJobsRepo([job], () => nowMs);
+    const worker = createWorker({ jobsRepo: repo, now: () => nowMs });
+
+    await worker.drainQueue();
+    worker.stop();
+
+    expect(jobs[0]).toMatchObject({
+      status: 'FAILED',
+      errorCode: 'MISSING_JOB_CONTEXT',
+      errorMessage: 'Review job context is no longer available.',
+      lockedAt: null,
+      metrics: { failedStage: 'FETCHING' },
+    });
   });
 
   it('fetches PR metadata, diff files, and tarball, storing only snippet references and counts', async () => {
