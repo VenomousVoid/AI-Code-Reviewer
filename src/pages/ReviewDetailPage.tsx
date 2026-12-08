@@ -15,6 +15,7 @@ import {
   Ban,
   CheckCircle2,
   ExternalLink,
+  Loader2,
   RefreshCw,
   XCircle,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import { Link, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { EmptyState, ErrorState } from '@/components/StateViews';
 import {
+  FindingPublishLabel,
   PublishStatusLabel,
   ReviewStatusLabel,
   SeverityLabel,
@@ -30,6 +32,14 @@ import {
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { api } from '@/lib/api';
 import { cn, shortSha } from '@/lib/utils';
 
@@ -86,6 +96,19 @@ export function shouldShowRetryButton(
   );
 }
 
+export function shouldShowPublishButton(review: ReviewDetailDto): boolean {
+  return review.canPublish === true;
+}
+
+function shouldShowPublishAdminNotice(review: ReviewDetailDto): boolean {
+  return (
+    review.isRepositoryAdmin === false &&
+    (review.status === 'COMPLETED' || review.status === 'PARTIALLY_COMPLETED') &&
+    (review.publishStatus === 'DISABLED' || review.publishStatus === 'FAILED') &&
+    review.findings.some((finding) => finding.publishedAt === null)
+  );
+}
+
 export function formatRetryCountdown(seconds: number): string {
   const safeSeconds = Math.max(0, Math.floor(seconds));
   return `${String(Math.floor(safeSeconds / 60)).padStart(2, '0')}:${String(
@@ -119,6 +142,8 @@ interface ReviewDetailViewProps {
   retryingJob?: boolean;
   onCancelJob: () => void;
   cancellingJob?: boolean;
+  onPublishJob?: () => void;
+  publishingJob?: boolean;
   backHref?: string;
 }
 
@@ -169,8 +194,12 @@ export function ReviewDetailView({
   retryingJob = false,
   onCancelJob,
   cancellingJob = false,
+  onPublishJob = () => {},
+  publishingJob = false,
   backHref = '/dashboard',
 }: ReviewDetailViewProps) {
+  const [publishDialogOpen, setPublishDialogOpen] = React.useState(false);
+
   if (errorMessage) {
     return <ErrorState message={errorMessage} onRetry={onRetryFetch} />;
   }
@@ -192,6 +221,7 @@ export function ReviewDetailView({
 
   const grouped = groupFindings(review.findings);
   const errorNotice = getReviewErrorNotice(review.status, review.attempts);
+  const unpublishedCount = review.findings.filter((finding) => !finding.publishedAt).length;
 
   return (
     <div className="space-y-6">
@@ -219,7 +249,10 @@ export function ReviewDetailView({
             <CardTitle className="text-[18px] leading-snug">{review.prTitle}</CardTitle>
             <div className="flex flex-wrap items-center gap-4 pt-1">
               <ReviewStatusLabel status={review.status} />
-              <PublishStatusLabel status={review.publishStatus} />
+              <PublishStatusLabel
+                status={review.publishStatus}
+                hasUnpublishedFindings={unpublishedCount > 0}
+              />
               {review.githubReviewId ? (
                 <span className="font-mono text-[12px] text-text-muted">
                   GitHub review #{review.githubReviewId}
@@ -251,11 +284,32 @@ export function ReviewDetailView({
                 <span>{retryingJob ? 'Retrying...' : 'Retry'}</span>
               </Button>
             ) : null}
+            {shouldShowPublishButton(review) ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setPublishDialogOpen(true)}
+                disabled={publishingJob}
+              >
+                {publishingJob ? (
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+                ) : null}
+                <span>
+                  {publishingJob
+                    ? 'Publishing...'
+                    : `Publish ${unpublishedCount} comment${unpublishedCount === 1 ? '' : 's'} to GitHub`}
+                </span>
+              </Button>
+            ) : shouldShowPublishAdminNotice(review) ? (
+              <span className="text-[13px] text-text-muted">
+                Only repository admins can publish comments
+              </span>
+            ) : null}
             <a
               href={review.prUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className={cn(buttonVariants({ variant: 'primary', size: 'sm' }))}
+              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }))}
             >
               <span>View on GitHub</span>
               <ExternalLink className="h-4 w-4" strokeWidth={1.75} />
@@ -300,6 +354,32 @@ export function ReviewDetailView({
           </ol>
         </CardContent>
       </Card>
+
+      <Dialog open={publishDialogOpen} onOpenChange={setPublishDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Publish comments to GitHub?</DialogTitle>
+            <DialogDescription>
+              Publish {unpublishedCount} comment{unpublishedCount === 1 ? '' : 's'} to
+              pull request #{review.prNumber} in {review.repositoryFullName}. They will be
+              visible to everyone on this pull request.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setPublishDialogOpen(false)} disabled={publishingJob}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={onPublishJob}
+              disabled={publishingJob}
+            >
+              {publishingJob ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} /> : null}
+              <span>{publishingJob ? 'Publishing...' : 'Publish'}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Error Message */}
       {errorNotice === 'failed' && review.errorMessage ? (
@@ -556,6 +636,7 @@ export function ReviewDetailView({
                             <span className="text-[12px] text-text-muted">
                               Confidence: {finding.confidence}
                             </span>
+                            <FindingPublishLabel published={finding.publishedAt !== null} />
                           </div>
                           <CardTitle className="pt-1">{finding.title}</CardTitle>
                         </CardHeader>
@@ -660,6 +741,18 @@ export function ReviewDetailPage() {
     },
   });
 
+  const publishMutation = useMutation({
+    mutationFn: () => api.publishReview(id!),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['review', id] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast.success('Comments published to GitHub.');
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Unable to publish comments.');
+    },
+  });
+
   return (
     <ReviewDetailView
       review={query.data}
@@ -670,6 +763,8 @@ export function ReviewDetailPage() {
       retryingJob={retryMutation.isPending}
       onCancelJob={() => cancelMutation.mutate()}
       cancellingJob={cancelMutation.isPending}
+      onPublishJob={() => publishMutation.mutate()}
+      publishingJob={publishMutation.isPending}
     />
   );
 }

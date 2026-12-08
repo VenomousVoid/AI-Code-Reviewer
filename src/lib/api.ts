@@ -99,6 +99,12 @@ export const api = {
     });
   },
 
+  publishReview(id: string): Promise<ReviewDetailDto> {
+    return requestJson<ReviewDetailDto>(`/api/reviews/${encodeURIComponent(id)}/publish`, {
+      method: 'POST',
+    });
+  },
+
   cancelReview(id: string): Promise<ReviewDetailDto> {
     return requestJson<ReviewDetailDto>(`/api/reviews/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',

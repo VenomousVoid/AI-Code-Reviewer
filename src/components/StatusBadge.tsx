@@ -79,7 +79,13 @@ export function ReviewStatusLabel({ status }: { status: ReviewStatus }) {
   }
 }
 
-export function PublishStatusLabel({ status }: { status: PublishStatus }) {
+export function PublishStatusLabel({
+  status,
+  hasUnpublishedFindings = false,
+}: {
+  status: PublishStatus;
+  hasUnpublishedFindings?: boolean;
+}) {
   switch (status) {
     case 'PUBLISHED':
       return (
@@ -99,7 +105,7 @@ export function PublishStatusLabel({ status }: { status: PublishStatus }) {
       return (
         <span className="inline-flex items-center gap-1.5 text-[13px] text-text-muted">
           <Ban className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span>Disabled</span>
+          <span>{hasUnpublishedFindings ? 'Not published' : 'Disabled'}</span>
         </span>
       );
     case 'NOTHING_TO_PUBLISH':
@@ -117,6 +123,20 @@ export function PublishStatusLabel({ status }: { status: PublishStatus }) {
         </span>
       );
   }
+}
+
+export function FindingPublishLabel({ published }: { published: boolean }) {
+  return published ? (
+    <span className="inline-flex items-center gap-1.5 text-[12px] text-success">
+      <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+      <span>Published</span>
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1.5 text-[12px] text-text-muted">
+      <Ban className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+      <span>Not published</span>
+    </span>
+  );
 }
 
 export function SeverityLabel({ severity }: { severity: Severity }) {

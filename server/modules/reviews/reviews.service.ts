@@ -8,12 +8,28 @@ import {
 import { AppError } from '../../infra/errors.ts';
 import { logger } from '../../infra/logger.ts';
 import { githubAppClient, type GitHubAppClient } from '../github/github.app.ts';
+import { publishReviewJob } from '../publishing/publisher.ts';
 import { reviewsRepository } from './reviews.repository.ts';
 
 export function createReviewsService(
   ghApp: GitHubAppClient = githubAppClient,
   onWakeWorker: (jobId?: string) => void = () => {},
 ) {
+  function withPublishPermissions(record: Awaited<ReturnType<typeof reviewsRepository.findScopedById>>) {
+    if (!record) return null;
+    const unpublishedCount = record.detail.findings.filter((finding) => !finding.publishedAt).length;
+    const canPublish =
+      record.isRepositoryAdmin === true &&
+      (record.detail.status === 'COMPLETED' || record.detail.status === 'PARTIALLY_COMPLETED') &&
+      (record.detail.publishStatus === 'DISABLED' || record.detail.publishStatus === 'FAILED') &&
+      unpublishedCount > 0;
+    return {
+      ...record.detail,
+      isRepositoryAdmin: record.isRepositoryAdmin === true,
+      canPublish,
+    };
+  }
+
   return {
     async getDashboard(
       userId: string,
@@ -44,7 +60,7 @@ export function createReviewsService(
       if (!record) {
         throw new AppError(404, 'NOT_FOUND', 'Review not found.');
       }
-      return record.detail;
+      return withPublishPermissions(record)!;
     },
 
     async retryReview(userId: string, jobId: string): Promise<ReviewDetailDto> {
@@ -90,6 +106,98 @@ export function createReviewsService(
       }
       onWakeWorker();
       return reset;
+    },
+
+    async publishReview(userId: string, jobId: string): Promise<ReviewDetailDto> {
+      const record = await reviewsRepository.findScopedById(userId, jobId);
+      if (!record) {
+        throw new AppError(404, 'NOT_FOUND', 'Review not found.');
+      }
+      if (record.isRepositoryAdmin !== true) {
+        throw new AppError(403, 'FORBIDDEN', 'Only repository admins can publish comments.');
+      }
+      if (
+        record.detail.status !== 'COMPLETED' &&
+        record.detail.status !== 'PARTIALLY_COMPLETED'
+      ) {
+        throw new AppError(
+          409,
+          'INVALID_PUBLISH_STATE',
+          'Only completed or partially completed reviews can be published.',
+        );
+      }
+      if (
+        record.detail.publishStatus !== 'DISABLED' &&
+        record.detail.publishStatus !== 'FAILED'
+      ) {
+        throw new AppError(
+          409,
+          'INVALID_PUBLISH_STATE',
+          'This review is not available for manual publishing.',
+        );
+      }
+
+      const unpublishedFindings = record.detail.findings.filter(
+        (finding) => finding.publishedAt === null,
+      );
+      if (unpublishedFindings.length === 0) {
+        throw new AppError(
+          409,
+          'NOTHING_TO_PUBLISH',
+          'There are no unpublished findings to publish.',
+        );
+      }
+
+      try {
+        const result = await publishReviewJob({
+          jobId,
+          installationId: record.githubInstallationId,
+          fullName: record.repositoryFullName,
+          prNumber: record.detail.prNumber,
+          headSha: record.detail.headSha,
+          findings: unpublishedFindings.map(({ publishedAt: _publishedAt, ...finding }) => ({
+            ...finding,
+            publishedAt: null,
+          })),
+          githubApp: ghApp,
+        });
+        if (result.outcome === 'SUPERSEDED') {
+          throw new AppError(
+            409,
+            'PULL_REQUEST_UPDATED',
+            'This pull request has new commits since this review. These findings may be outdated.',
+          );
+        }
+        if (result.outcome === 'NOTHING_TO_PUBLISH') {
+          throw new AppError(
+            409,
+            'NOTHING_TO_PUBLISH',
+            'There are no unpublished findings to publish.',
+          );
+        }
+        const updated = await reviewsRepository.markManualPublishCompleted(userId, jobId, {
+          githubReviewId: result.githubReviewId,
+          publishedFingerprints: result.publishedFingerprints,
+          publishedAt: new Date(),
+        });
+        if (!updated) {
+          throw new AppError(
+            409,
+            'INVALID_PUBLISH_STATE',
+            'This review changed before it could be marked as published.',
+          );
+        }
+        return updated;
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        logger.error({ err, jobId }, 'Manual review publishing failed');
+        await reviewsRepository.markManualPublishFailed(userId, jobId);
+        throw new AppError(
+          502,
+          'PUBLISH_FAILED',
+          'Unable to publish findings to GitHub. Please try again.',
+        );
+      }
     },
 
     async cancelReview(userId: string, jobId: string): Promise<ReviewDetailDto> {

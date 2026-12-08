@@ -323,6 +323,7 @@ export interface ScopedReviewRecord {
   repositoryAutoPublish: boolean;
   githubInstallationId: bigint;
   repositoryFullName: string;
+  isRepositoryAdmin?: boolean;
 }
 
 export const reviewsRepository = {
@@ -428,6 +429,10 @@ export const reviewsRepository = {
         repository: {
           include: {
             installation: { select: { githubInstallationId: true } },
+            userRepositories: {
+              where: { userId },
+              select: { isAdmin: true },
+            },
           },
         },
         findings: true,
@@ -441,7 +446,72 @@ export const reviewsRepository = {
       repositoryAutoPublish: row.repository.autoPublish,
       githubInstallationId: row.repository.installation.githubInstallationId,
       repositoryFullName: row.repository.fullName,
+      isRepositoryAdmin: row.repository.userRepositories[0]?.isAdmin ?? false,
     };
+  },
+
+  async markManualPublishCompleted(
+    userId: string,
+    jobId: string,
+    input: { githubReviewId: string | null; publishedFingerprints: readonly string[]; publishedAt: Date },
+  ): Promise<ReviewDetailDto | null> {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const eligible = {
+        id: jobId,
+        status: { in: ['COMPLETED', 'PARTIALLY_COMPLETED'] as ReviewJobStatus[] },
+        publishStatus: { in: ['DISABLED', 'FAILED'] as PublishStatus[] },
+        repository: {
+          removedAt: null,
+          userRepositories: { some: { userId, isAdmin: true } },
+        },
+      };
+      const updated = await tx.reviewJob.updateMany({
+        where: eligible,
+        data: {
+          publishStatus: 'PUBLISHED',
+          ...(input.githubReviewId !== null ? { githubReviewId: input.githubReviewId } : {}),
+          errorCode: null,
+          errorMessage: null,
+        },
+      });
+      if (updated.count !== 1) return null;
+      if (input.publishedFingerprints.length > 0) {
+        await tx.finding.updateMany({
+          where: {
+            jobId,
+            fingerprint: { in: [...input.publishedFingerprints] },
+            publishedAt: null,
+          },
+          data: { publishedAt: input.publishedAt },
+        });
+      }
+      const row = await tx.reviewJob.findFirstOrThrow({
+        where: { id: jobId, repository: { removedAt: null, userRepositories: { some: { userId } } } },
+        include: { repository: { select: { fullName: true } }, findings: true },
+      });
+      return mapDetail(row);
+    });
+  },
+
+  async markManualPublishFailed(userId: string, jobId: string): Promise<void> {
+    const prisma = getPrisma();
+    await prisma.reviewJob.updateMany({
+      where: {
+        id: jobId,
+        status: { in: ['COMPLETED', 'PARTIALLY_COMPLETED'] },
+        publishStatus: { in: ['DISABLED', 'FAILED'] },
+        repository: {
+          removedAt: null,
+          userRepositories: { some: { userId, isAdmin: true } },
+        },
+      },
+      data: {
+        publishStatus: 'FAILED',
+        errorCode: 'PUBLISH_FAILED',
+        errorMessage: 'Unable to publish findings to GitHub. Please try again.',
+      },
+    });
   },
 
   async markSuperseded(userId: string, jobId: string): Promise<ReviewDetailDto> {

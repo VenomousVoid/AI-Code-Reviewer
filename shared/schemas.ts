@@ -227,6 +227,8 @@ export const ReviewDetailDtoSchema = ReviewListItemDtoSchema.extend({
   metrics: ReviewMetricsSchema.nullable(),
   findings: z.array(FindingDtoSchema),
   canRetry: z.boolean(),
+  isRepositoryAdmin: z.boolean().optional(),
+  canPublish: z.boolean().optional(),
   createdAt: z.string(),
 });
 

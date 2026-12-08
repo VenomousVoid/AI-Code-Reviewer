@@ -79,6 +79,19 @@ export function createReviewsRouter(service = reviewsService): Router {
     }
   });
 
+  router.post('/:id/publish', retryRateLimiter, async (req, res, next) => {
+    try {
+      const params = ReviewIdParamsSchema.safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'INVALID_ID', 'Invalid review ID.');
+      }
+      const updated = await service.publishReview(req.auth!.userId, params.data.id);
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/:id/cancel', async (req, res, next) => {
     try {
       const params = ReviewIdParamsSchema.safeParse(req.params);

@@ -192,7 +192,12 @@ export function DashboardView({
                         <ReviewStatusLabel status={review.status} />
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
-                        <PublishStatusLabel status={review.publishStatus} />
+                        <PublishStatusLabel
+                          status={review.publishStatus}
+                          hasUnpublishedFindings={
+                            review.publishStatus === 'DISABLED' && review.findingsCount > 0
+                          }
+                        />
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-[13px] tabular-nums text-text">
                         {review.findingsCount}
