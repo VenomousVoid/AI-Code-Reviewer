@@ -466,7 +466,7 @@ export const jobsRepository = {
     return prisma.$transaction(async (tx) => {
       await tx.$executeRaw`
         UPDATE review_jobs
-        SET metrics = COALESCE(metrics, '{}'::jsonb) || jsonb_build_object('failedStage', ${input.failedStage})
+        SET metrics = COALESCE(metrics, '{}'::jsonb) || jsonb_build_object('failedStage', ${input.failedStage}::text)
         WHERE id = ${jobId}
           AND status IN (
             'FETCHING'::"ReviewJobStatus",
@@ -505,7 +505,7 @@ export const jobsRepository = {
     return prisma.$transaction(async (tx) => {
       await tx.$executeRaw`
         UPDATE review_jobs
-        SET metrics = COALESCE(metrics, '{}'::jsonb) || jsonb_build_object('failedStage', ${input.failedStage})
+        SET metrics = COALESCE(metrics, '{}'::jsonb) || jsonb_build_object('failedStage', ${input.failedStage}::text)
         WHERE id = ${jobId}
           AND status IN (
             'FETCHING'::"ReviewJobStatus",
