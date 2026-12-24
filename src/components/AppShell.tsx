@@ -1,5 +1,6 @@
 import type { UserDto } from '@shared/schemas.ts';
 import {
+  BookOpen,
   ExternalLink,
   FolderGit2,
   LayoutDashboard,
@@ -9,9 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
-import { NavLink } from 'react-router';
+import { Link, NavLink } from 'react-router';
 import { Dialog as RadixDialog } from 'radix-ui';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { buildGitHubInstallUrl } from '@/lib/publicLinks';
 import { cn } from '@/lib/utils';
 
 interface AppShellProps {
@@ -87,10 +89,19 @@ function SidebarBody({
               </NavLink>
             );
           })}
+          <Link
+            to="/docs"
+            onClick={onNavigate}
+            className="flex items-center gap-3 rounded-lg px-3 py-2 text-[14px] font-medium text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 lg:hidden"
+          >
+            <BookOpen className="h-4 w-4 shrink-0 text-text-muted" strokeWidth={1.75} />
+            <span className="whitespace-nowrap">Docs</span>
+          </Link>
         </nav>
       </div>
 
       <div className="space-y-2 border-t border-border p-3">
+
         {installHref ? (
           <a
             href={installHref}
@@ -156,9 +167,7 @@ export function AppShell({
 }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = React.useState(false);
 
-  const installHref = githubAppSlug
-    ? `https://github.com/apps/${encodeURIComponent(githubAppSlug)}/installations/new`
-    : null;
+  const installHref = buildGitHubInstallUrl(githubAppSlug);
 
   return (
     <div className="flex min-h-screen bg-background text-text">
@@ -204,7 +213,7 @@ export function AppShell({
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-4 border-b border-border px-4 sm:px-6">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <Button
               variant="ghost"
@@ -220,6 +229,19 @@ export function AppShell({
             </h1>
           </div>
 
+          <Link
+            to="/docs"
+            className={cn(
+              buttonVariants({
+                variant: 'ghost',
+                size: 'sm',
+                className: 'shrink-0',
+              }),
+            )}
+          >
+            <BookOpen className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+            <span>Docs</span>
+          </Link>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-6">

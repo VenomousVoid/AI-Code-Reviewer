@@ -19,6 +19,14 @@ webhook -> review_jobs row -> worker -> diff + source -> context engine -> Gemin
 OUT OF SCOPE
 Auto-fixes or commits, running repository code/tests/scripts, embeddings, vector DB, LangChain, other LLM providers, agent loops, Redis, pg-boss, Next.js, microservices, landing page, billing, teams UI, light theme.
 
+PUBLIC ROUTES OVERRIDE (decided by owner, applies ONLY to `/` and `/docs` / `/docs/:page`)
+- Overrides "no landing page", "no gradients, glow or marketing copy", and "`/` redirects" for `/` and `/docs` (`and /docs/:page`) only.
+- `/` renders the public landing page immediately without blocking on `/api/me`. Signed-in users may open `/` and see "Open dashboard" instead of "Sign in".
+- `/docs` and `/docs/:page` render calm, readable public documentation with no animation and no gradient.
+- Landing and docs are lazy-loaded with scoped styles in `src/landing/landing.css` so nothing leaks into the signed-in app.
+- `/login` and all authenticated app routes keep their existing design and behaviour unchanged.
+
+
 STACK (exact; Node 24; package.json "type": "module", "engines": {"node": "24.x"})
 
 npm install react@^19 react-dom@^19 react-router@^8 @tanstack/react-query@^5 express@^5 helmet@^8 express-rate-limit@^8 cookie-parser@^1 zod@^4 @prisma/client@7.10.1 @prisma/adapter-pg@7.10.1 pg@^8 dotenv@^18 octokit@^5 @octokit/webhooks-methods@^6 @google/genai@^3 ts-morph@^28 parse-diff@^0.14 tar@^8 pino@^10 pino-http@^11 tsx@^4 lucide-react@^1 radix-ui@^1 class-variance-authority@^0.7 clsx@^2 tailwind-merge@^3 sonner@^2 @fontsource-variable/geist@^5 @fontsource-variable/geist-mono@^5

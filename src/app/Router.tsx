@@ -9,20 +9,15 @@ import { RepositoriesPage } from '@/pages/RepositoriesPage';
 import { ReviewDetailPage } from '@/pages/ReviewDetailPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 
+const LandingPage = React.lazy(() => import('@/landing/LandingPage'));
+const DocsPage = React.lazy(() => import('@/pages/docs/DocsPage'));
+
 const DevPreviewPage = import.meta.env.DEV
   ? React.lazy(() => import('@/pages/PreviewPage'))
   : null;
 
-function RootRedirect() {
-  const { user, isLoading } = useAuth();
-  if (isLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background p-6">
-        <Skeleton className="h-9 w-44" />
-      </div>
-    );
-  }
-  return <Navigate to={user ? '/dashboard' : '/login'} replace />;
+function PublicFallback() {
+  return <div className="min-h-screen bg-[#0A0605]" />;
 }
 
 function ProtectedLayout({ title }: { title: string }) {
@@ -68,7 +63,30 @@ function ProtectedLayout({ title }: { title: string }) {
 export function AppRouter() {
   return (
     <Routes>
-      <Route path="/" element={<RootRedirect />} />
+      <Route
+        path="/"
+        element={
+          <React.Suspense fallback={<PublicFallback />}>
+            <LandingPage />
+          </React.Suspense>
+        }
+      />
+      <Route
+        path="/docs"
+        element={
+          <React.Suspense fallback={<PublicFallback />}>
+            <DocsPage />
+          </React.Suspense>
+        }
+      />
+      <Route
+        path="/docs/:page"
+        element={
+          <React.Suspense fallback={<PublicFallback />}>
+            <DocsPage />
+          </React.Suspense>
+        }
+      />
       <Route path="/login" element={<LoginPage />} />
 
       <Route element={<ProtectedLayout title="Dashboard" />}>
@@ -101,7 +119,7 @@ export function AppRouter() {
         />
       ) : null}
 
-      <Route path="*" element={<RootRedirect />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }
