@@ -1,69 +1,43 @@
 # AI Code Reviewer
 
-GitHub-integrated automated pull request reviewer for TypeScript and JavaScript repositories. Repository administrators authenticate with GitHub, save their own Gemini API key (encrypted at rest with AES-256-GCM), and enable repositories to receive validated PR review comments.
+Automated pull-request reviews for TypeScript and JavaScript repositories. Repository admins connect a GitHub App, enable repositories, and provide their own Gemini API key. Findings are validated before they are posted as GitHub review comments. Repository code is analyzed in memory; its scripts are never run.
 
-## Architecture Overview
+## Architecture
 
-- **Frontend (`src/`, Vercel):** React 19 + React Router 8 + TanStack Query 5 + Tailwind CSS v4 (Geist dark theme). Calls same-origin `/api/*` endpoints.
-- **Backend (`server/`, Render):** Express 5 API + PostgreSQL (`pg` + Prisma 7) + in-memory static context engine (`ts-morph` + `parse-diff` + `tar`) + `@google/genai` + Octokit GitHub App client.
-- **Worker:** PostgreSQL-backed atomic job queue (`FOR UPDATE SKIP LOCKED`), running either in-process (`RUN_WORKER_IN_PROCESS=true`) or standalone (`tsx server/worker.ts`).
+```mermaid
+flowchart TD
+    ADMIN["Repository admin"] --> WEB["Vercel<br/>React app"]
+    WEB -->|"/api requests"| API["Render<br/>Express API"]
+    GH["GitHub"] -->|"Signed webhooks"| API
+    API -->|"Create review jobs"| DB[("Neon<br/>PostgreSQL")]
+    API -. "Wake in-process worker" .-> WORKER["Review worker<br/>in-process by default"]
+    WORKER -->|"Claim jobs and save findings"| DB
+    WORKER -->|"Fetch source and publish review"| GH
+    WORKER -->|"Analyze with owner's key"| GEMINI["Google Gemini"]
+```
 
-## Prerequisites
-
-- Node.js 24 (`"engines": { "node": "24.x" }`)
-- PostgreSQL database (such as Neon with pooled `DATABASE_URL` and direct `DIRECT_URL`)
-- A GitHub App configured with:
-  - **Callback URL:** `<APP_URL>/api/auth/github/callback`
-  - **Setup URL (optional):** `<APP_URL>/api/github/setup`
-  - **Webhook URL:** `<APP_URL>/api/webhooks/github`
-  - **Permissions:** Pull requests (`Read & write`), Contents (`Read-only`), Metadata (`Read-only`)
-  - **Subscribed events:** `Pull request`, `Installation`, `Installation repositories`
+For diagrams, data flows, and design details, see [the architecture guide](docs/ARCHITECTURE.md).
 
 ## Local Setup
 
-1. Install dependencies (automatically runs `prisma generate`):
-   ```bash
-   npm ci
-   ```
+**Requirements:** Node.js 24, PostgreSQL, and a configured GitHub App. Add the required values from `.env.example` to `.env`. Gemini keys are added by users in the app; they are encrypted at rest.
 
-2. Create `.env` from `.env.example` and populate required variables:
-   ```bash
-   cp .env.example .env
-   ```
-   Generate a 32-byte base64 `ENCRYPTION_KEY`:
-   ```bash
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
-   ```
-   Encode your GitHub App private key PEM file as base64 for `GITHUB_APP_PRIVATE_KEY_BASE64`:
-   ```bash
-   base64 -w 0 private-key.pem
-   ```
+```bash
+npm ci
+cp .env.example .env
+# Fill in the required environment values
+npx prisma migrate dev
+npm run dev
+```
 
-3. Apply database migrations:
-   ```bash
-   npx prisma migrate dev
-   ```
+The development server runs on port `3000`. It can start without full configuration, but sign-in and reviews require the GitHub App, database, and encryption settings.
 
-4. Start the development server (port 3000):
-   ```bash
-   npm run dev
-   ```
+## Commands
 
-## Scripts
-
-- `npm run dev` — Run Express API, in-process worker, and Vite dev middleware on port 3000.
-- `npm run build` — Generate Prisma client and build `dist/` for production frontend hosting.
-- `npm start` — Start production API server (`NODE_ENV=production tsx server/index.ts`).
-- `npm run typecheck` — Run `tsc --noEmit`.
-- `npm run lint` — Run ESLint across the repository.
-- `npm test` — Run Vitest suite.
-
-## Production Deployment
-
-1. **Backend (Render):**
-   - Build command: `npm ci && npx prisma migrate deploy`
-   - Start command: `npm start`
-   - Configure all production environment variables (`NODE_ENV=production`, `APP_URL`, `DATABASE_URL`, `DIRECT_URL`, GitHub App secrets, `ENCRYPTION_KEY`, `GEMINI_MODEL`, `RUN_WORKER_IN_PROCESS`).
-2. **Frontend (Vercel):**
-   - Update `vercel.json` destination `https://REPLACE_ME.onrender.com/api/:path*` to point to your Render backend URL.
-   - Build command: `npm run build`, output directory: `dist`.
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start the API and Vite; run the in-process worker when configured |
+| `npm run build` | Generate Prisma client and build the frontend |
+| `npm run typecheck` | Type-check the project |
+| `npm run lint` | Run ESLint |
+| `npm test` | Run the Vitest suite |
